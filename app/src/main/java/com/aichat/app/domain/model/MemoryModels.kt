@@ -1,0 +1,22 @@
+package com.aichat.app.domain.model
+
+enum class MemorySource(val label: String) {
+    COMPRESSION("上下文压缩"),
+    DELETED_CHAT("删除聊天记录"),
+    MANUAL("手动添加");
+
+    companion object {
+        fun fromName(value: String): MemorySource =
+            entries.firstOrNull { it.name == value } ?: MANUAL
+    }
+}
+
+data class Memory(
+    val id: String,
+    val friendId: String,
+    val content: String,
+    val source: MemorySource,
+    val enabled: Boolean = true,
+    val createdAt: Long,
+    val updatedAt: Long,
+)

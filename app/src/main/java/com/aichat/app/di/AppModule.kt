@@ -1,0 +1,85 @@
+package com.aichat.app.di
+
+import android.content.Context
+import androidx.room.Room
+import com.aichat.app.data.local.AiChatDatabase
+import com.aichat.app.data.local.FriendDao
+import com.aichat.app.data.local.MemoryDao
+import com.aichat.app.data.local.MessageDao
+import com.aichat.app.data.local.ProviderDao
+import com.aichat.app.data.local.ThreadDao
+import com.aichat.app.data.remote.AnthropicApi
+import com.aichat.app.data.remote.AnthropicClient
+import com.aichat.app.data.remote.CleartextGuard
+import com.aichat.app.data.remote.DefaultLlmGateway
+import com.aichat.app.data.remote.LlmGateway
+import com.aichat.app.data.remote.OpenAiCompatApi
+import com.aichat.app.data.remote.OpenAiCompatClient
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import okhttp3.OkHttpClient
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object AppModule {
+
+    @Provides
+    @Singleton
+    fun provideCleartextGuard(): CleartextGuard = CleartextGuard()
+
+    @Provides
+    @Singleton
+    fun provideOkHttpClient(guard: CleartextGuard, @ApplicationContext context: Context): OkHttpClient {
+        val client = OkHttpClient.Builder()
+            .addInterceptor(guard)
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        // 启动时把开关状态同步进拦截器，之后由 SettingsStore 的收集持续更新（见 AiChatApplication）。
+        return client
+    }
+
+    @Provides
+    @Singleton
+    fun provideDatabase(@ApplicationContext context: Context): AiChatDatabase =
+        Room.databaseBuilder(context, AiChatDatabase::class.java, "aichat.db")
+            .addMigrations(*com.aichat.app.data.local.Migrations.all)
+            .build()
+
+    @Provides
+    fun provideProviderDao(db: AiChatDatabase): ProviderDao = db.providerDao()
+
+    @Provides
+    fun provideFriendDao(db: AiChatDatabase): FriendDao = db.friendDao()
+
+    @Provides
+    fun provideThreadDao(db: AiChatDatabase): ThreadDao = db.threadDao()
+
+    @Provides
+    fun provideMessageDao(db: AiChatDatabase): MessageDao = db.messageDao()
+
+    @Provides
+    fun provideMemoryDao(db: AiChatDatabase): MemoryDao = db.memoryDao()
+
+    @Provides
+    @Singleton
+    fun provideOpenAiCompatApi(client: OpenAiCompatClient): OpenAiCompatApi = client
+
+    @Provides
+    @Singleton
+    fun provideAnthropicApi(client: AnthropicClient): AnthropicApi = client
+
+    @Provides
+    @Singleton
+    fun provideLlmGateway(gateway: DefaultLlmGateway): LlmGateway = gateway
+
+    @Provides
+    @Singleton
+    fun provideAvatarFileChecker(store: com.aichat.app.data.avatar.AvatarStore): com.aichat.app.data.avatar.AvatarFileChecker = store
+}

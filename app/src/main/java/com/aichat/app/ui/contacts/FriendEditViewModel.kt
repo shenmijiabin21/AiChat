@@ -1,0 +1,142 @@
+package com.aichat.app.ui.contacts
+
+import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.aichat.app.data.avatar.AvatarRefs
+import com.aichat.app.data.avatar.AvatarStore
+import com.aichat.app.data.repository.FriendRepository
+import com.aichat.app.data.repository.ProviderRepository
+import com.aichat.app.domain.model.ProviderConfig
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class FriendEditUiState(
+    val isNew: Boolean = true,
+    val friendId: String? = null,
+    val name: String = "",
+    val avatar: String = "🙂",
+    val signature: String = "",
+    val systemPrompt: String = "",
+    val greeting: String = "",
+    val temperatureText: String = "",
+    val topPText: String = "",
+    val maxTokensText: String = "",
+    val providerId: String? = null,
+    val model: String = "",
+    val providers: List<ProviderConfig> = emptyList(),
+    val isImportingAvatar: Boolean = false,
+    val errorMessage: String? = null,
+    val saved: Boolean = false,
+) {
+    val hasImageAvatar: Boolean get() = AvatarRefs.isImageRef(avatar)
+}
+
+@HiltViewModel
+class FriendEditViewModel @Inject constructor(
+    private val friendRepository: FriendRepository,
+    private val providerRepository: ProviderRepository,
+    private val avatarStore: AvatarStore,
+    savedStateHandle: SavedStateHandle,
+) : ViewModel() {
+    private val friendId: String? = savedStateHandle.get<String>("id")?.takeIf { it.isNotBlank() && it != "null" }
+
+    private val _state = MutableStateFlow(FriendEditUiState(isNew = friendId == null, friendId = friendId))
+    val state: StateFlow<FriendEditUiState> = _state.asStateFlow()
+
+    /** 加载好友时记录的原始头像；保存时若已更换则清理旧文件。 */
+    private var originalAvatar: String? = null
+
+    init {
+        viewModelScope.launch {
+            providerRepository.providers.collect { list ->
+                _state.update { it.copy(providers = list) }
+            }
+        }
+        if (friendId != null) viewModelScope.launch {
+            val friend = friendRepository.get(friendId)
+            if (friend != null) {
+                originalAvatar = friend.avatar
+                _state.update {
+                    it.copy(
+                        name = friend.name,
+                        avatar = friend.avatar,
+                        signature = friend.signature,
+                        systemPrompt = friend.systemPrompt,
+                        greeting = friend.greeting,
+                        temperatureText = friend.temperature?.toString().orEmpty(),
+                        topPText = friend.topP?.toString().orEmpty(),
+                        maxTokensText = friend.maxTokens?.toString().orEmpty(),
+                        providerId = friend.providerId,
+                        model = friend.model.orEmpty(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onNameChange(v: String) = _state.update { it.copy(name = v) }
+    fun onAvatarChange(v: String) = _state.update { it.copy(avatar = v) }
+    fun onSignatureChange(v: String) = _state.update { it.copy(signature = v) }
+    fun onSystemPromptChange(v: String) = _state.update { it.copy(systemPrompt = v) }
+    fun onGreetingChange(v: String) = _state.update { it.copy(greeting = v) }
+    fun onTemperatureChange(v: String) = _state.update { it.copy(temperatureText = v) }
+    fun onTopPChange(v: String) = _state.update { it.copy(topPText = v) }
+    fun onMaxTokensChange(v: String) = _state.update { it.copy(maxTokensText = v) }
+    fun onProviderChange(id: String?) = _state.update { it.copy(providerId = id, model = "") }
+    fun onModelChange(v: String) = _state.update { it.copy(model = v) }
+
+    /** 从相册选图后调用：解码压缩并保存到私有目录。 */
+    fun onImagePicked(uri: Uri) {
+        viewModelScope.launch {
+            _state.update { it.copy(isImportingAvatar = true, errorMessage = null) }
+            val ref = avatarStore.saveFromUri(uri)
+            _state.update {
+                if (ref != null) it.copy(avatar = ref, isImportingAvatar = false)
+                else it.copy(isImportingAvatar = false, errorMessage = "无法读取所选图片")
+            }
+        }
+    }
+
+    /** 恢复为文字头像。 */
+    fun removeImageAvatar() = _state.update { it.copy(avatar = "🙂") }
+
+    fun save() {
+        val s = _state.value
+        if (s.name.isBlank()) {
+            _state.update { it.copy(errorMessage = "请填写昵称") }
+            return
+        }
+        val temperature = s.temperatureText.toFloatOrNull()
+        val topP = s.topPText.toFloatOrNull()
+        val maxTokens = s.maxTokensText.toIntOrNull()
+        viewModelScope.launch {
+            runCatching {
+                friendRepository.save(
+                    id = s.friendId,
+                    name = s.name,
+                    avatar = s.avatar,
+                    signature = s.signature,
+                    systemPrompt = s.systemPrompt,
+                    greeting = s.greeting,
+                    temperature = temperature,
+                    topP = topP,
+                    maxTokens = maxTokens,
+                    providerId = s.providerId,
+                    model = s.model.ifBlank { null },
+                )
+            }.onSuccess {
+                // 旧图片头像已不再被引用时删除，避免残留文件。
+                val old = originalAvatar
+                if (old != null && old != s.avatar) avatarStore.delete(old)
+                _state.update { it.copy(saved = true, errorMessage = null) }
+            }.onFailure { error -> _state.update { it.copy(errorMessage = error.message ?: "保存失败") } }
+        }
+    }
+}

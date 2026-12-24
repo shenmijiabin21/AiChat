@@ -1,0 +1,255 @@
+package com.aichat.app.ui.contacts
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.aichat.app.R
+import com.aichat.app.ui.components.FriendAvatar
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FriendEditScreen(
+    friendId: String?,
+    onBack: () -> Unit,
+    viewModel: FriendEditViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsState()
+    var providerMenu by remember { mutableStateOf(false) }
+    var modelMenu by remember { mutableStateOf(false) }
+    val pickImageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) viewModel.onImagePicked(uri) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(if (state.isNew) stringResource(R.string.friend_add) else stringResource(R.string.friend_edit)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FriendAvatar(avatar = state.avatar, size = 56.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { pickImageLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    enabled = !state.isImportingAvatar,
+                                ) {
+                                    if (state.isImportingAvatar) {
+                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text(if (state.hasImageAvatar) "更换图片" else "选择图片")
+                                    }
+                                }
+                                if (state.hasImageAvatar) {
+                                    TextButton(onClick = viewModel::removeImageAvatar) { Text("移除图片") }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = if (state.hasImageAvatar) "" else state.avatar,
+                                onValueChange = viewModel::onAvatarChange,
+                                enabled = !state.hasImageAvatar,
+                                label = { Text("emoji 头像") },
+                                placeholder = { Text(if (state.hasImageAvatar) "已使用图片头像" else "🙂") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                item {
+                    OutlinedTextField(
+                        value = state.name,
+                        onValueChange = viewModel::onNameChange,
+                        label = { Text(stringResource(R.string.friend_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = state.signature,
+                        onValueChange = viewModel::onSignatureChange,
+                        label = { Text(stringResource(R.string.friend_signature)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = state.systemPrompt,
+                        onValueChange = viewModel::onSystemPromptChange,
+                        label = { Text(stringResource(R.string.friend_system_prompt)) },
+                        supportingText = { Text("支持 {{char}}、{{user}} 占位符") },
+                        minLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = state.greeting,
+                        onValueChange = viewModel::onGreetingChange,
+                        label = { Text(stringResource(R.string.friend_greeting)) },
+                        supportingText = { Text("新建好友时作为第一条消息") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                item {
+                    val selectedName = state.providers.firstOrNull { it.id == state.providerId }?.name ?: "跟随全局（第一个可用渠道）"
+                    ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {
+                        OutlinedTextField(
+                            value = selectedName,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text(stringResource(R.string.friend_provider)) },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = providerMenu) },
+                            modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+                        )
+                        ExposedDropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("跟随全局") },
+                                onClick = { viewModel.onProviderChange(null); providerMenu = false },
+                            )
+                            state.providers.forEach { provider ->
+                                DropdownMenuItem(
+                                    text = { Text(provider.name) },
+                                    onClick = { viewModel.onProviderChange(provider.id); providerMenu = false },
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    val selectedProvider = state.providers.firstOrNull { it.id == state.providerId }
+                    val modelSuggestions = selectedProvider?.modelIds.orEmpty()
+                    Column {
+                        OutlinedTextField(
+                            value = state.model,
+                            onValueChange = viewModel::onModelChange,
+                            label = { Text(stringResource(R.string.friend_model)) },
+                            placeholder = { Text(selectedProvider?.defaultModel ?: "留空则用渠道默认模型") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (modelSuggestions.isNotEmpty()) {
+                            Text(
+                                text = "从渠道模型列表选择",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 4.dp).clickable { modelMenu = !modelMenu },
+                            )
+                            if (modelMenu) {
+                                modelSuggestions.forEach { model ->
+                                    DropdownMenuItem(
+                                        text = { Text(model) },
+                                        onClick = { viewModel.onModelChange(model); modelMenu = false },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = state.temperatureText,
+                            onValueChange = viewModel::onTemperatureChange,
+                            label = { Text("温度") },
+                            placeholder = { Text("0.8") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = state.topPText,
+                            onValueChange = viewModel::onTopPChange,
+                            label = { Text("top_p") },
+                            placeholder = { Text("1.0") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = state.maxTokensText,
+                            onValueChange = viewModel::onMaxTokensChange,
+                            label = { Text("max_tokens") },
+                            placeholder = { Text("不限制") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                state.errorMessage?.let { message ->
+                    item {
+                        Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            Button(
+                onClick = viewModel::save,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            ) { Text(stringResource(R.string.friend_save)) }
+        }
+    }
+
+    if (state.saved) {
+        LaunchedEffect(Unit) { onBack() }
+    }
+}
