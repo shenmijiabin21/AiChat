@@ -18,6 +18,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -80,6 +83,19 @@ fun AiChatApp() {
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
         val isTab = Tabs.any { it.route == currentRoute }
+
+        // 应用内玻璃启动动画：仅在首次进入时播放，之后转屏/返回不再出现。
+        var splashPlayed by rememberSaveable { mutableStateOf(false) }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !splashPlayed,
+            enter = androidx.compose.animation.EnterTransition.None,
+            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(420)),
+        ) {
+            com.aichat.app.ui.splash.GlassSplashOverlay(
+                onFinished = { splashPlayed = true },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         com.aichat.app.ui.theme.GlassBackground {
             Box(Modifier.fillMaxSize()) {

@@ -9,3 +9,4 @@ captures/
 .cxx/
 .claude/
 *.log
+.preview/

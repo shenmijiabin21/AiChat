@@ -6,12 +6,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.aichat.app.ui.AiChatApp
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 系统 SplashScreen（Android 12+ 与兼容旧版本），随后由应用内玻璃启动动画接管。
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         // 透明系统栏：玻璃背景延伸到状态栏下方，图标颜色跟随明暗主题自动切换。
         enableEdgeToEdge(

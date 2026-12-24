@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.AiChat" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- 应用主题：窗口底色为浅色玻璃底，避免启动白闪 -->
+    <style name="Theme.AiChat" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+
+    <!-- 启动画面主题：Android 12+ 系统 Splash 与旧版本均使用玻璃渐变 + 徽标 -->
+    <style name="Theme.AiChat.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/window_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="windowSplashScreenAnimationDuration">600</item>
+        <item name="postSplashScreenTheme">@style/Theme.AiChat</item>
+    </style>
 </resources>
