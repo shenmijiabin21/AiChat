@@ -1,4 +1,4 @@
-package com.aichat.app.ui.group
+﻿package com.aichat.app.ui.group
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.aichat.app.R
+import com.aichat.app.ui.theme.glassTextFieldColors
 import com.aichat.app.ui.components.FriendAvatar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -53,25 +55,19 @@ fun GroupEditScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (state.isNew) "发起群聊" else "群设置") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        com.aichat.app.ui.components.GlassNavBar(
+            title = if (state.isNew) "发起群聊" else "群设置",
+            onBack = onBack,
+        )
+        Column(Modifier.fillMaxSize()) {
             OutlinedTextField(
                 value = state.title,
                 onValueChange = viewModel::onTitleChange,
                 label = { Text(if (state.isNew) "群名称（可选，留空自动生成）" else "群名称") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        colors = glassTextFieldColors(),
             )
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),

@@ -1,6 +1,8 @@
 package com.aichat.app.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
@@ -16,6 +18,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -39,6 +42,7 @@ import com.aichat.app.ui.providers.ProviderEditScreen
 import com.aichat.app.ui.providers.ProvidersScreen
 import com.aichat.app.ui.providers.ProvidersViewModel
 import com.aichat.app.ui.theme.AiChatTheme
+import androidx.compose.ui.unit.dp
 
 private data class Tab(val route: String, val labelRes: Int, val icon: ImageVector)
 
@@ -53,49 +57,37 @@ private val Tabs = listOf(
 fun AiChatApp() {
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val settings by settingsViewModel.settings.collectAsState()
+    val badgesViewModel: AppBadgesViewModel = hiltViewModel()
+    val unreadConversations by badgesViewModel.unreadConversations.collectAsState()
     val dark = when (settings.themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
     AiChatTheme(darkTheme = dark, fontScale = settings.fontSizeScale) {
+        val view = androidx.compose.ui.platform.LocalView.current
+        androidx.compose.runtime.SideEffect {
+            // 系统栏图标颜色跟随应用内主题（而不是系统主题），玻璃背景在深色下也能看清状态栏图标。
+            val window = (view.context as? android.app.Activity)?.window
+            if (window != null) {
+                androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+        }
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
         val isTab = Tabs.any { it.route == currentRoute }
 
-        Scaffold(
-            topBar = {
-                if (currentRoute in setOf("messages", "contacts", "me")) {
-                    TopAppBar(title = { Text(stringResource(Tabs.first { it.route == currentRoute }.labelRes)) })
-                }
-            },
-            bottomBar = {
-                if (isTab) {
-                    NavigationBar {
-                        Tabs.forEach { tab ->
-                            NavigationBarItem(
-                                selected = currentRoute == tab.route,
-                                onClick = {
-                                    navController.navigate(tab.route) {
-                                        popUpTo("messages") { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = { Icon(tab.icon, contentDescription = null) },
-                                label = { Text(stringResource(tab.labelRes)) },
-                            )
-                        }
-                    }
-                }
-            },
-        ) { innerPadding ->
-            NavHost(
-                navController = navController,
-                startDestination = "messages",
-                modifier = Modifier.padding(innerPadding),
-            ) {
+        com.aichat.app.ui.theme.GlassBackground {
+            Box(Modifier.fillMaxSize()) {
+                NavHost(
+                    navController = navController,
+                    startDestination = "messages",
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 composable("messages") {
                     MessagesScreen(
                         onThreadClick = { threadId -> navController.navigate("chat/$threadId") },
@@ -104,7 +96,7 @@ fun AiChatApp() {
                 }
                 composable("contacts") {
                     com.aichat.app.ui.contacts.ContactsScreen(
-                        onFriendClick = { friendId -> navController.navigate("chat/by_friend/$friendId") },
+                        onFriendClick = { friendId -> navController.navigate("chat/$friendId") },
                         onAddFriend = { navController.navigate("friend_edit") },
                         onOpenMemories = { friendId -> navController.navigate("memories/$friendId") },
                         onCreateGroup = { navController.navigate("group_edit") },
@@ -199,7 +191,33 @@ fun AiChatApp() {
                         onBack = { navController.popBackStack() },
                     )
                 }
+                }
+                // 悬浮胶囊底部导航：覆盖在内容之上，页面内容通过 bottom padding 让出空间。
+                if (isTab) {
+                    GlassTabBar(
+                        tabs = Tabs.map { tab ->
+                            GlassTab(
+                                route = tab.route,
+                                label = stringResource(tab.labelRes),
+                                icon = tab.icon,
+                                badgeCount = if (tab.route == "messages") unreadConversations else 0,
+                            )
+                        },
+                        currentRoute = currentRoute,
+                        onSelect = { tab ->
+                            navController.navigate(tab.route) {
+                                popUpTo("messages") { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
             }
         }
     }
 }
+
+/** 供各 Tab 页内容底部留白，避免被悬浮胶囊底栏遮挡。 */
+val GlassTabBarSpace = 96.dp

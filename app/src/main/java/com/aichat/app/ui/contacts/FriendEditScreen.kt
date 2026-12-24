@@ -1,4 +1,4 @@
-package com.aichat.app.ui.contacts
+﻿package com.aichat.app.ui.contacts
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -29,6 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.aichat.app.R
+import com.aichat.app.ui.theme.glassTextFieldColors
 import com.aichat.app.ui.components.FriendAvatar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,24 +65,16 @@ fun FriendEditScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) viewModel.onImagePicked(uri) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (state.isNew) stringResource(R.string.friend_add) else stringResource(R.string.friend_edit)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        com.aichat.app.ui.components.GlassNavBar(
+            title = if (state.isNew) stringResource(R.string.friend_add) else stringResource(R.string.friend_edit),
+            onBack = onBack,
+        )
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         FriendAvatar(avatar = state.avatar, size = 56.dp)
@@ -108,6 +102,7 @@ fun FriendEditScreen(
                                 placeholder = { Text(if (state.hasImageAvatar) "已使用图片头像" else "🙂") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                             )
                         }
                     }
@@ -119,6 +114,7 @@ fun FriendEditScreen(
                         label = { Text(stringResource(R.string.friend_name)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                     )
                 }
                 item {
@@ -128,6 +124,7 @@ fun FriendEditScreen(
                         label = { Text(stringResource(R.string.friend_signature)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                     )
                 }
                 item {
@@ -138,6 +135,7 @@ fun FriendEditScreen(
                         supportingText = { Text("支持 {{char}}、{{user}} 占位符") },
                         minLines = 4,
                         modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                     )
                 }
                 item {
@@ -148,6 +146,7 @@ fun FriendEditScreen(
                         supportingText = { Text("新建好友时作为第一条消息") },
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                     )
                 }
                 item {
@@ -160,6 +159,7 @@ fun FriendEditScreen(
                             label = { Text(stringResource(R.string.friend_provider)) },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = providerMenu) },
                             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                         )
                         ExposedDropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
                             DropdownMenuItem(
@@ -186,6 +186,7 @@ fun FriendEditScreen(
                             placeholder = { Text(selectedProvider?.defaultModel ?: "留空则用渠道默认模型") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                         )
                         if (modelSuggestions.isNotEmpty()) {
                             Text(
@@ -215,6 +216,7 @@ fun FriendEditScreen(
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
+                        colors = glassTextFieldColors(),
                         )
                         OutlinedTextField(
                             value = state.topPText,
@@ -224,6 +226,7 @@ fun FriendEditScreen(
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
+                        colors = glassTextFieldColors(),
                         )
                         OutlinedTextField(
                             value = state.maxTokensText,
@@ -233,6 +236,7 @@ fun FriendEditScreen(
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
+                        colors = glassTextFieldColors(),
                         )
                     }
                 }
@@ -241,12 +245,11 @@ fun FriendEditScreen(
                         Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-            }
-            Button(
-                onClick = viewModel::save,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            ) { Text(stringResource(R.string.friend_save)) }
         }
+        Button(
+            onClick = viewModel::save,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        ) { Text(stringResource(R.string.friend_save)) }
     }
 
     if (state.saved) {

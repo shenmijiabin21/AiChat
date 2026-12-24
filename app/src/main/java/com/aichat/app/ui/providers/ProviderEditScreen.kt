@@ -1,4 +1,4 @@
-package com.aichat.app.ui.providers
+﻿package com.aichat.app.ui.providers
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.aichat.app.R
+import com.aichat.app.ui.theme.glassTextFieldColors
 import com.aichat.app.domain.model.ProviderType
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,31 +56,16 @@ fun ProviderEditScreen(
     val state by viewModel.state.collectAsState()
     var modelPickerOpen by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(stringResource(if (state.isNew) R.string.provider_add else R.string.provider_edit))
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
+    Column(Modifier.fillMaxSize()) {
+        com.aichat.app.ui.components.GlassNavBar(
+            title = stringResource(if (state.isNew) R.string.provider_add else R.string.provider_edit),
+            onBack = onBack,
+        )
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
                 item {
                     Text(stringResource(R.string.provider_type), style = MaterialTheme.typography.labelLarge)
                     Row(
@@ -101,6 +88,7 @@ fun ProviderEditScreen(
                         label = { Text(stringResource(R.string.provider_name)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                     )
                 }
                 item {
@@ -111,6 +99,7 @@ fun ProviderEditScreen(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                     )
                 }
                 item {
@@ -128,6 +117,7 @@ fun ProviderEditScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                     )
                 }
                 item {
@@ -204,17 +194,16 @@ fun ProviderEditScreen(
                         )
                     }
                 }
-            }
-            Button(
-                onClick = viewModel::save,
-                enabled = !state.isLoading,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            ) {
-                if (state.isLoading) {
-                    CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Text(stringResource(R.string.provider_save))
-                }
+        }
+        Button(
+            onClick = viewModel::save,
+            enabled = !state.isLoading,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            if (state.isLoading) {
+                CircularProgressIndicator(Modifier.height(18.dp), strokeWidth = 2.dp)
+            } else {
+                Text(stringResource(R.string.provider_save))
             }
         }
     }

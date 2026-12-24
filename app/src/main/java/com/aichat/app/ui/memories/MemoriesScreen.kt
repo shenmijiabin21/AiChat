@@ -1,4 +1,4 @@
-package com.aichat.app.ui.memories
+﻿package com.aichat.app.ui.memories
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +24,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.aichat.app.ui.theme.glass
+import com.aichat.app.ui.theme.glassTextFieldColors
+import com.aichat.app.ui.theme.LocalGlassStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -54,30 +59,28 @@ fun MemoriesScreen(
     val memories by viewModel.memories.collectAsState()
     var pendingClearAll by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("${state.friendName.ifBlank { "好友" }} 的记忆") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-                actions = {
-                    if (memories.isNotEmpty()) {
-                        TextButton(onClick = { pendingClearAll = true }) { Text("清空") }
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        com.aichat.app.ui.components.GlassNavBar(
+            title = "${state.friendName.ifBlank { "好友" }} 的记忆",
+            onBack = onBack,
+            actions = {
+                if (memories.isNotEmpty()) {
+                    TextButton(onClick = { pendingClearAll = true }) { Text("清空") }
+                }
+            },
+        )
+        Column(Modifier.fillMaxSize()) {
             state.message?.let { text ->
-                Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        TextButton(onClick = viewModel::consumeMessage) { Text("知道了") }
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp)
+                        .glass(RoundedCornerShape(18.dp), elevation = 0.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(text, style = MaterialTheme.typography.bodySmall, color = LocalGlassStyle.current.textPrimary, modifier = Modifier.weight(1f))
+                    TextButton(onClick = viewModel::consumeMessage) { Text("知道了") }
                 }
             }
             Row(
@@ -90,6 +93,7 @@ fun MemoriesScreen(
                     onValueChange = viewModel::onInputChange,
                     placeholder = { Text("添加一条记忆，例如：用户喜欢 Python") },
                     modifier = Modifier.weight(1f),
+                        colors = glassTextFieldColors(),
                     maxLines = 3,
                 )
                 Button(onClick = viewModel::add, enabled = state.input.isNotBlank()) {
@@ -141,6 +145,7 @@ fun MemoriesScreen(
                     value = state.editingText,
                     onValueChange = viewModel::onEditTextChange,
                     modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
                     maxLines = 5,
                 )
             },

@@ -1,6 +1,14 @@
 package com.aichat.app.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.graphics.Color
+import com.aichat.app.ui.theme.glass
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,100 +87,116 @@ fun ChatScreen(
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        if (state.isGroup) {
-                            Text(state.groupTitle ?: "群聊", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = "${state.groupMembers.size} 位成员",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            Text(state.friend?.name ?: "聊天", fontWeight = FontWeight.SemiBold)
-                            state.friend?.let { friend ->
-                                val model = friend.model ?: "跟随渠道默认模型"
-                                Text(model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-                actions = {
+    val glass = com.aichat.app.ui.theme.LocalGlassStyle.current
+    Column(
+        Modifier
+            .fillMaxSize()
+            .imePadding()
+            .navigationBarsPadding(),
+    ) {
+        // 玻璃标题栏
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            com.aichat.app.ui.GlassBackButton(onBack)
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .glass(RoundedCornerShape(26.dp), strong = true, elevation = 8.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Column {
                     if (state.isGroup) {
-                        IconButton(onClick = { showMembers = true }) {
-                            Icon(Icons.Filled.Group, contentDescription = "群成员")
-                        }
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            ChatInputBar(
-                value = state.input,
-                editing = state.editingMessageId != null,
-                isGroup = state.isGroup,
-                members = state.groupMembers,
-                onValueChange = viewModel::onInputChange,
-                isGenerating = state.isGenerating,
-                onSend = viewModel::send,
-                onStop = viewModel::stop,
-                onCancelEdit = viewModel::cancelEdit,
-            )
-        },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            if (state.errorMessage != null) {
-                Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                        Text(state.groupTitle ?: "群聊", fontWeight = FontWeight.SemiBold, color = glass.textPrimary, maxLines = 1)
                         Text(
-                            text = state.errorMessage.orEmpty(),
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
+                            text = "${state.groupMembers.size} 位成员",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.textSecondary,
                         )
-                        if (!state.isGenerating) {
-                            Text(
-                                text = "重试",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(start = 12.dp).clickable { viewModel.regenerate() },
-                            )
-                        }
+                    } else {
+                        Text(state.friend?.name ?: "聊天", fontWeight = FontWeight.SemiBold, color = glass.textPrimary, maxLines = 1)
+                        Text(
+                            text = state.friend?.model ?: "跟随渠道默认模型",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.textSecondary,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            if (state.isGroup) {
+                Spacer(Modifier.width(8.dp))
+                com.aichat.app.ui.GlassIconButton(
+                    onClick = { showMembers = true },
+                    icon = Icons.Filled.Group,
+                    contentDescription = "群成员",
+                )
+            }
+        }
+
+        if (state.errorMessage != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .glass(RoundedCornerShape(20.dp), elevation = 0.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(messages, key = { it.id }) { message ->
-                    val sender = if (message.senderType == MessageSender.FRIEND) {
-                        if (state.isGroup) state.memberById(message.senderFriendId) else state.friend
-                    } else null
-                    MessageBubble(
-                        message = message,
-                        friendAvatar = sender?.avatar ?: "🙂",
-                        senderName = if (state.isGroup) sender?.name else null,
-                        isStreaming = message.id == state.streamingMessageId,
-                        onRegenerate = viewModel::regenerate,
-                        onEdit = { viewModel.startEdit(message) },
+                Text(
+                    text = state.errorMessage.orEmpty(),
+                    color = glass.danger,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!state.isGenerating) {
+                    Text(
+                        text = "重试",
+                        color = glass.accent,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(start = 12.dp).clickable { viewModel.regenerate() },
                     )
                 }
             }
         }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(messages, key = { it.id }) { message ->
+                val sender = if (message.senderType == MessageSender.FRIEND) {
+                    if (state.isGroup) state.memberById(message.senderFriendId) else state.friend
+                } else null
+                MessageBubble(
+                    message = message,
+                    friendAvatar = sender?.avatar ?: "🙂",
+                    senderName = if (state.isGroup) sender?.name else null,
+                    isStreaming = message.id == state.streamingMessageId,
+                    onRegenerate = viewModel::regenerate,
+                    onEdit = { viewModel.startEdit(message) },
+                )
+            }
+        }
+
+        ChatInputBar(
+            value = state.input,
+            editing = state.editingMessageId != null,
+            isGroup = state.isGroup,
+            members = state.groupMembers,
+            onValueChange = viewModel::onInputChange,
+            isGenerating = state.isGenerating,
+            onSend = viewModel::send,
+            onStop = viewModel::stop,
+            onCancelEdit = viewModel::cancelEdit,
+        )
     }
 
     if (showMembers) {
@@ -227,6 +251,14 @@ private fun MessageBubble(
     val clipboard = LocalClipboardManager.current
     var menuOpen by remember { mutableStateOf(false) }
     val isUser = message.senderType == MessageSender.USER
+    val glass = com.aichat.app.ui.theme.LocalGlassStyle.current
+    val bubbleTextColor = if (isUser) glass.onAccent else glass.textPrimary
+    val bubbleShape = RoundedCornerShape(
+        topStart = if (isUser) 22.dp else 6.dp,
+        topEnd = if (isUser) 6.dp else 22.dp,
+        bottomStart = 22.dp,
+        bottomEnd = 22.dp,
+    )
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -242,28 +274,35 @@ private fun MessageBubble(
                 Text(
                     text = senderName,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+                    color = glass.textSecondary,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 3.dp),
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(
-                    topStart = if (isUser) 16.dp else 4.dp,
-                    topEnd = if (isUser) 4.dp else 16.dp,
-                    bottomStart = 16.dp,
-                    bottomEnd = 16.dp,
-                ),
-                color = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                tonalElevation = if (isUser) 0.dp else 1.dp,
-                shadowElevation = if (isUser) 0.dp else 1.dp,
-                modifier = Modifier.widthIn(max = 280.dp).clickable { menuOpen = true },
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 290.dp)
+                    .then(
+                        if (isUser) {
+                            // 用户气泡：玻璃底 + 主色渐变点缀
+                            Modifier
+                                .shadow(8.dp, bubbleShape, clip = false, ambientColor = glass.shadow, spotColor = glass.shadow)
+                                .clip(bubbleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(glass.accent, glass.accent2)),
+                                    bubbleShape,
+                                )
+                        } else {
+                            Modifier.glass(bubbleShape, strong = true, elevation = 6.dp)
+                        }
+                    )
+                    .clickable { menuOpen = true },
             ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     if (!message.reasoningContent.isNullOrBlank()) {
                         Text(
                             text = message.reasoningContent,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isUser) glass.onAccent.copy(alpha = 0.85f) else glass.textSecondary,
                             modifier = Modifier.padding(bottom = 6.dp),
                         )
                     }
@@ -272,12 +311,12 @@ private fun MessageBubble(
                             Text(
                                 text = message.content,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = glass.onAccent,
                             )
                         } else {
                             MarkdownMessage(
                                 content = message.content,
-                                textColor = MaterialTheme.colorScheme.onSurface,
+                                textColor = glass.textPrimary,
                                 isStreaming = isStreaming,
                             )
                         }
@@ -286,14 +325,14 @@ private fun MessageBubble(
                         Text(
                             text = "正在输入…",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isUser) glass.onAccent else glass.textSecondary,
                         )
                     }
                     if (message.status == MessageStatus.ERROR) {
                         Text(
                             text = message.errorMessage ?: "生成失败",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.error,
+                            color = if (isUser) glass.onAccent else glass.danger,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
@@ -301,7 +340,7 @@ private fun MessageBubble(
                         Text(
                             text = "已停止生成",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isUser) glass.onAccent.copy(alpha = 0.85f) else glass.textSecondary,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
@@ -363,30 +402,41 @@ private fun ChatInputBar(
     onCancelEdit: () -> Unit,
 ) {
     var mentionMenu by remember { mutableStateOf(false) }
-    Surface(tonalElevation = 2.dp, shadowElevation = 4.dp) {
-        Column(Modifier.fillMaxWidth()) {
-            if (editing) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "正在编辑消息",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onCancelEdit) { Text("取消") }
-                }
-            }
+    val glass = com.aichat.app.ui.theme.LocalGlassStyle.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        if (editing) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .glass(RoundedCornerShape(18.dp), elevation = 0.dp)
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "正在编辑消息",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = glass.accent,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCancelEdit) { Text("取消") }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .glass(RoundedCornerShape(28.dp), strong = true, elevation = 10.dp)
+                    .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
                 if (isGroup && !isGenerating) {
                     Box {
                         IconButton(onClick = { mentionMenu = true }, enabled = members.isNotEmpty()) {
-                            Text("@", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            Text("@", style = MaterialTheme.typography.titleMedium, color = glass.accent)
                         }
                         DropdownMenu(expanded = mentionMenu, onDismissRequest = { mentionMenu = false }) {
                             members.forEach { member ->
@@ -412,27 +462,46 @@ private fun ChatInputBar(
                                 editing -> "修改后重新发送…"
                                 isGroup -> "发消息…（@成员 可指定谁回复）"
                                 else -> "发消息…"
-                            }
+                            },
+                            color = glass.textSecondary,
                         )
                     },
                     modifier = Modifier.weight(1f),
                     maxLines = 4,
                     enabled = !isGenerating,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        disabledBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedTextColor = glass.textPrimary,
+                        unfocusedTextColor = glass.textPrimary,
+                        cursorColor = glass.accent,
+                    ),
                 )
-                Spacer(Modifier.width(8.dp))
-                if (isGenerating) {
-                    IconButton(onClick = onStop) {
-                        Icon(Icons.Filled.Stop, contentDescription = "停止生成", tint = MaterialTheme.colorScheme.error)
-                    }
-                } else {
-                    IconButton(onClick = onSend, enabled = value.isNotBlank()) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            contentDescription = if (editing) "重新发送" else "发送",
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+            }
+            Spacer(Modifier.width(8.dp))
+            if (isGenerating) {
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier.size(48.dp).glass(CircleShape, strong = true, elevation = 8.dp),
+                ) {
+                    Icon(Icons.Filled.Stop, contentDescription = "停止生成", tint = glass.danger)
+                }
+            } else {
+                IconButton(
+                    onClick = onSend,
+                    enabled = value.isNotBlank(),
+                    modifier = Modifier.size(48.dp).glass(CircleShape, strong = true, elevation = 8.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = if (editing) "重新发送" else "发送",
+                        tint = if (value.isNotBlank()) glass.accent else glass.textSecondary.copy(alpha = 0.5f),
+                    )
                 }
             }
         }
