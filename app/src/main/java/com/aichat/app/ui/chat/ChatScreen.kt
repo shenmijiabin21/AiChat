@@ -6,10 +6,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.ui.graphics.Color
 import com.aichat.app.ui.theme.glass
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,7 +46,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -424,14 +425,15 @@ private fun ChatInputBar(
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .glass(RoundedCornerShape(28.dp), strong = true, elevation = 10.dp)
-                    .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.Bottom,
+                    .heightIn(min = 44.dp)
+                    .glass(RoundedCornerShape(22.dp), strong = true, elevation = 10.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isGroup && !isGenerating) {
                     Box {
@@ -453,41 +455,41 @@ private fun ChatInputBar(
                         }
                     }
                 }
-                OutlinedTextField(
+                BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
-                    placeholder = {
-                        Text(
-                            when {
-                                editing -> "修改后重新发送…"
-                                isGroup -> "发消息…（@成员 可指定谁回复）"
-                                else -> "发消息…"
-                            },
-                            color = glass.textSecondary,
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
-                    maxLines = 4,
                     enabled = !isGenerating,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        disabledBorderColor = Color.Transparent,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedTextColor = glass.textPrimary,
-                        unfocusedTextColor = glass.textPrimary,
-                        cursorColor = glass.accent,
-                    ),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = glass.textPrimary),
+                    cursorBrush = SolidColor(glass.accent),
+                    maxLines = 4,
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier.heightIn(min = 36.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (value.isEmpty()) {
+                                Text(
+                                    text = when {
+                                        editing -> "修改后重新发送…"
+                                        isGroup -> "发消息…（@成员 可指定谁回复）"
+                                        else -> "发消息…"
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = glass.textSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
                 )
             }
             Spacer(Modifier.width(8.dp))
             if (isGenerating) {
                 IconButton(
                     onClick = onStop,
-                    modifier = Modifier.size(48.dp).glass(CircleShape, strong = true, elevation = 8.dp),
+                    modifier = Modifier.size(44.dp).glass(CircleShape, strong = true, elevation = 8.dp),
                 ) {
                     Icon(Icons.Filled.Stop, contentDescription = "停止生成", tint = glass.danger)
                 }
@@ -495,7 +497,7 @@ private fun ChatInputBar(
                 IconButton(
                     onClick = onSend,
                     enabled = value.isNotBlank(),
-                    modifier = Modifier.size(48.dp).glass(CircleShape, strong = true, elevation = 8.dp),
+                    modifier = Modifier.size(44.dp).glass(CircleShape, strong = true, elevation = 8.dp),
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.Send,

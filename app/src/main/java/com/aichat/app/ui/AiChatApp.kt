@@ -30,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -99,10 +100,65 @@ fun AiChatApp() {
 
         com.aichat.app.ui.theme.GlassBackground {
             Box(Modifier.fillMaxSize()) {
+                val tabRoutes = Tabs.map { it.route }
+                // Tab 间左右切换：按 Tab 顺序判断方向；其它跳转（进入详情）统一从右滑入、返回反向。
+                fun AnimatedContentTransitionScope<androidx.navigation.NavBackStackEntry>.tabDelta(): Int {
+                    val from = tabRoutes.indexOf(initialState.destination.route)
+                    val to = tabRoutes.indexOf(targetState.destination.route)
+                    return if (from >= 0 && to >= 0) to - from else 0
+                }
                 NavHost(
                     navController = navController,
                     startDestination = "messages",
                     modifier = Modifier.fillMaxSize(),
+                    enterTransition = {
+                        val delta = tabDelta()
+                        if (delta != 0) {
+                            val dir = if (delta > 0) 1 else -1
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                                androidx.compose.animation.slideInHorizontally(
+                                    animationSpec = androidx.compose.animation.core.tween(320),
+                                    initialOffsetX = { dir * it / 4 },
+                                )
+                        } else {
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(260)) +
+                                androidx.compose.animation.slideInHorizontally(
+                                    animationSpec = androidx.compose.animation.core.tween(300),
+                                    initialOffsetX = { it / 5 },
+                                )
+                        }
+                    },
+                    exitTransition = {
+                        val delta = tabDelta()
+                        if (delta != 0) {
+                            val dir = if (delta > 0) -1 else 1
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) +
+                                androidx.compose.animation.slideOutHorizontally(
+                                    animationSpec = androidx.compose.animation.core.tween(320),
+                                    targetOffsetX = { dir * it / 6 },
+                                )
+                        } else {
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(220)) +
+                                androidx.compose.animation.slideOutHorizontally(
+                                    animationSpec = androidx.compose.animation.core.tween(280),
+                                    targetOffsetX = { -it / 8 },
+                                )
+                        }
+                    },
+                    popEnterTransition = {
+                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(240)) +
+                            androidx.compose.animation.slideInHorizontally(
+                                animationSpec = androidx.compose.animation.core.tween(300),
+                                initialOffsetX = { -it / 5 },
+                            )
+                    },
+                    popExitTransition = {
+                        androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(220)) +
+                            androidx.compose.animation.slideOutHorizontally(
+                                animationSpec = androidx.compose.animation.core.tween(280),
+                                targetOffsetX = { it / 8 },
+                            )
+                    },
                 ) {
                 composable("messages") {
                     MessagesScreen(

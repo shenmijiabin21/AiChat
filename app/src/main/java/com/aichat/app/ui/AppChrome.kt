@@ -1,5 +1,11 @@
 package com.aichat.app.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,10 +29,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,6 +44,7 @@ import com.aichat.app.ui.theme.glass
 
 /**
  * 移植自 iOS 的悬浮「胶囊」底部导航：胶囊背景是玻璃，选中项是白色小胶囊 + 主色图标，支持角标。
+ * 选中/取消时用弹簧动画驱动：图标胶囊放大回落、颜色渐变、文字颜色过渡。
  */
 data class GlassTab(
     val route: String,
@@ -68,6 +78,27 @@ fun GlassTabBar(
         ) {
             tabs.forEach { tab ->
                 val selected = tab.route == currentRoute
+                // 选中态进度：弹簧动画驱动缩放与颜色过渡
+                val progress by animateFloatAsState(
+                    targetValue = if (selected) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+                    label = "tabProgress",
+                )
+                val pillScale by animateFloatAsState(
+                    targetValue = if (selected) 1f else 0.74f,
+                    animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMediumLow),
+                    label = "tabPillScale",
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (selected) style.accent else style.textSecondary,
+                    animationSpec = tween(220),
+                    label = "tabIconTint",
+                )
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) style.textPrimary else style.textSecondary,
+                    animationSpec = tween(220),
+                    label = "tabLabelColor",
+                )
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -88,11 +119,16 @@ fun GlassTabBar(
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
+                                .scale(pillScale)
                                 .clip(CircleShape)
                                 .then(
-                                    if (selected) {
+                                    if (progress > 0.01f) {
                                         Modifier
                                             .glass(CircleShape, strong = true, elevation = 2.dp)
+                                            .background(
+                                                Color.White.copy(alpha = 0.35f * progress),
+                                                CircleShape,
+                                            )
                                     } else Modifier
                                 ),
                             contentAlignment = Alignment.Center,
@@ -100,8 +136,10 @@ fun GlassTabBar(
                             Icon(
                                 imageVector = tab.icon,
                                 contentDescription = tab.label,
-                                tint = if (selected) style.accent else style.textSecondary,
-                                modifier = Modifier.size(22.dp),
+                                tint = iconTint,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .scale(0.9f + 0.1f * progress),
                             )
                         }
                     }
@@ -110,7 +148,7 @@ fun GlassTabBar(
                         text = tab.label,
                         fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) style.textPrimary else style.textSecondary,
+                        color = labelColor,
                     )
                 }
             }

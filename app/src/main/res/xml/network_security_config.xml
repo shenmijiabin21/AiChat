@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  网络安全配置：
+  - 默认信任系统 CA；
+  - 网关 https://124.223.20.169:8788 使用 Let's Encrypt 新链（YE2 → ISRG Root YE），
+    部分 Android 系统根证书库尚未包含 ISRG Root YE，导致 TLS 校验失败、连接不上。
+    这里为该 IP 额外信任网关链上的 ISRG Root YE 与中间证书 YE2（证书已内置在 res/raw）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">124.223.20.169</domain>
+        <trust-anchors>
+            <certificates src="@raw/gateway_root_ye" />
+            <certificates src="@raw/gateway_intermediate_ye2" />
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>
