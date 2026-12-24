@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.AlertDialog
@@ -59,12 +61,14 @@ import java.util.Locale
 @Composable
 fun MessagesScreen(
     onThreadClick: (String) -> Unit = {},
+    onOpenGroupEdit: (String) -> Unit = {},
     viewModel: MessagesViewModel = hiltViewModel(),
 ) {
     val items by viewModel.items.collectAsState()
     val busy by viewModel.busy.collectAsState()
     val message by viewModel.message.collectAsState()
-    var pendingClear by remember { mutableStateOf<String?>(null) }
+    var pendingClear by remember { mutableStateOf<ThreadItem?>(null) }
+    var pendingDeleteGroup by remember { mutableStateOf<ThreadItem?>(null) }
 
     if (items.isEmpty()) {
         EmptyPlaceholder(
@@ -101,7 +105,9 @@ fun MessagesScreen(
                     onTogglePinned = { viewModel.setPinned(item.thread.id, !item.thread.pinned) },
                     onToggleMuted = { viewModel.setMuted(item.thread.id, !item.thread.muted) },
                     onCompress = { viewModel.compressThread(item.thread.id) },
-                    onClear = { pendingClear = item.thread.id },
+                    onClear = { pendingClear = item },
+                    onGroupSettings = { onOpenGroupEdit(item.thread.id) },
+                    onDeleteGroup = { pendingDeleteGroup = item },
                 )
                 HorizontalDivider(Modifier.padding(start = 72.dp))
             }
@@ -123,19 +129,42 @@ fun MessagesScreen(
         }
     }
 
-    pendingClear?.let { threadId ->
+    pendingClear?.let { item ->
+        val isGroup = item.isGroup
         AlertDialog(
             onDismissRequest = { pendingClear = null },
-            title = { Text("删除聊天记录") },
-            text = { Text("删除前会先用模型把这段对话提炼为好友的长期记忆，然后清空消息。消息删除后无法恢复。") },
+            title = { Text(if (isGroup) "清空群聊记录" else "删除聊天记录") },
+            text = {
+                Text(
+                    if (isGroup) "清空群聊的所有消息，无法恢复（群成员保持不变）。"
+                    else "删除前会先用模型把这段对话提炼为好友的长期记忆，然后清空消息。消息删除后无法恢复。"
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.clearThreadWithMemory(threadId)
+                    viewModel.clearThreadWithMemory(item.thread.id)
                     pendingClear = null
-                }) { Text("删除并生成记忆") }
+                }) { Text(if (isGroup) "清空" else "删除并生成记忆") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingClear = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
+    pendingDeleteGroup?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteGroup = null },
+            title = { Text("删除群聊") },
+            text = { Text("将删除「${item.title}」的群聊、全部消息和成员关系，无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteGroup(item.thread.id)
+                    pendingDeleteGroup = null
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteGroup = null }) { Text(stringResource(R.string.action_cancel)) }
             },
         )
     }
@@ -149,11 +178,13 @@ private fun ThreadRow(
     onToggleMuted: () -> Unit,
     onCompress: () -> Unit,
     onClear: () -> Unit,
+    onGroupSettings: () -> Unit,
+    onDeleteGroup: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val thread = item.thread
-    val title = thread.title ?: item.friend?.name ?: "聊天"
-    val avatar = item.friend?.avatar ?: "💬"
+    val title = item.title
+    val avatar = item.avatar
     val preview = thread.lastMessagePreview?.takeIf { it.isNotBlank() } ?: "还没有消息"
 
     Row(
@@ -239,11 +270,25 @@ private fun ThreadRow(
                     leadingIcon = { Icon(Icons.Filled.Compress, contentDescription = null) },
                     onClick = { menuOpen = false; onCompress() },
                 )
+                if (item.isGroup) {
+                    DropdownMenuItem(
+                        text = { Text("群设置") },
+                        leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null) },
+                        onClick = { menuOpen = false; onGroupSettings() },
+                    )
+                }
                 DropdownMenuItem(
-                    text = { Text("删除聊天记录") },
+                    text = { Text(if (item.isGroup) "清空群聊记录" else "删除聊天记录") },
                     leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
                     onClick = { menuOpen = false; onClear() },
                 )
+                if (item.isGroup) {
+                    DropdownMenuItem(
+                        text = { Text("删除群聊") },
+                        leadingIcon = { Icon(Icons.Filled.DeleteForever, contentDescription = null) },
+                        onClick = { menuOpen = false; onDeleteGroup() },
+                    )
+                }
             }
         }
     }

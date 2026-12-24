@@ -53,5 +53,16 @@ object Migrations {
         }
     }
 
-    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+    /** 5：新增群成员表（群聊）。 */
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `group_members` (`threadId` TEXT NOT NULL, `friendId` TEXT NOT NULL, " +
+                    "`sortOrder` INTEGER NOT NULL, PRIMARY KEY(`threadId`, `friendId`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_group_members_friendId` ON `group_members` (`friendId`)")
+        }
+    }
+
+    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 }

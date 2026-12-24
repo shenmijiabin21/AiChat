@@ -67,3 +67,8 @@ data class Message(
     val completionTokens: Int? = null,
     val createdAt: Long,
 )
+
+object ThreadType {
+    const val PRIVATE = "PRIVATE"
+    const val GROUP = "GROUP"
+}

@@ -34,6 +34,7 @@ class BackupRepository @Inject constructor(
     private val messageDao: MessageDao,
     private val providerDao: ProviderDao,
     private val memoryDao: MemoryDao,
+    private val groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
     private val avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
 ) {
     private val json = Json {
@@ -82,12 +83,18 @@ class BackupRepository @Inject constructor(
                 enabled = it.enabled, createdAt = it.createdAt, updatedAt = it.updatedAt,
             )
         }
+        val groupMembers = groupMemberDao.listAll().map {
+            com.aichat.app.data.local.BackupGroupMember(
+                threadId = it.threadId, friendId = it.friendId, sortOrder = it.sortOrder,
+            )
+        }
         val file = BackupFile(
             exportedAt = System.currentTimeMillis(),
             friends = friends,
             threads = threads,
             messages = messages,
             memories = memories,
+            groupMembers = groupMembers,
             providers = providers,
         )
         return json.encodeToString(file)
@@ -160,6 +167,13 @@ class BackupRepository @Inject constructor(
                         id = m.id, friendId = m.friendId, content = m.content, source = m.source,
                         enabled = m.enabled, createdAt = m.createdAt, updatedAt = m.updatedAt,
                     )
+                )
+            }
+            if (file.groupMembers.isNotEmpty()) {
+                groupMemberDao.upsertAll(
+                    file.groupMembers.map {
+                        com.aichat.app.data.local.GroupMemberEntity(it.threadId, it.friendId, it.sortOrder)
+                    }
                 )
             }
             BackupResult.Success(

@@ -14,12 +14,20 @@ data class BackupFile(
     val threads: List<BackupThread> = emptyList(),
     val messages: List<BackupMessage> = emptyList(),
     val memories: List<BackupMemory> = emptyList(),
+    val groupMembers: List<BackupGroupMember> = emptyList(),
     val providers: List<BackupProvider> = emptyList(),
 ) {
     companion object {
         const val SCHEMA_VERSION = 1
     }
 }
+
+@Serializable
+data class BackupGroupMember(
+    val threadId: String,
+    val friendId: String,
+    val sortOrder: Int = 0,
+)
 
 @Serializable
 data class BackupMemory(

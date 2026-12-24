@@ -25,8 +25,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -71,6 +73,7 @@ fun ChatScreen(
     val state by viewModel.state.collectAsState()
     val listState = rememberLazyListState()
     val messages = state.displayMessages
+    var showMembers by remember { mutableStateOf(false) }
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
@@ -81,10 +84,19 @@ fun ChatScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text(state.friend?.name ?: "聊天", fontWeight = FontWeight.SemiBold)
-                        state.friend?.let { friend ->
-                            val model = friend.model ?: "跟随渠道默认模型"
-                            Text(model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.isGroup) {
+                            Text(state.groupTitle ?: "群聊", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "${state.groupMembers.size} 位成员",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text(state.friend?.name ?: "聊天", fontWeight = FontWeight.SemiBold)
+                            state.friend?.let { friend ->
+                                val model = friend.model ?: "跟随渠道默认模型"
+                                Text(model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 },
@@ -93,12 +105,21 @@ fun ChatScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
+                actions = {
+                    if (state.isGroup) {
+                        IconButton(onClick = { showMembers = true }) {
+                            Icon(Icons.Filled.Group, contentDescription = "群成员")
+                        }
+                    }
+                },
             )
         },
         bottomBar = {
             ChatInputBar(
                 value = state.input,
                 editing = state.editingMessageId != null,
+                isGroup = state.isGroup,
+                members = state.groupMembers,
                 onValueChange = viewModel::onInputChange,
                 isGenerating = state.isGenerating,
                 onSend = viewModel::send,
@@ -138,9 +159,13 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(messages, key = { it.id }) { message ->
+                    val sender = if (message.senderType == MessageSender.FRIEND) {
+                        if (state.isGroup) state.memberById(message.senderFriendId) else state.friend
+                    } else null
                     MessageBubble(
                         message = message,
-                        friendAvatar = state.friend?.avatar ?: "🙂",
+                        friendAvatar = sender?.avatar ?: "🙂",
+                        senderName = if (state.isGroup) sender?.name else null,
                         isStreaming = message.id == state.streamingMessageId,
                         onRegenerate = viewModel::regenerate,
                         onEdit = { viewModel.startEdit(message) },
@@ -149,12 +174,51 @@ fun ChatScreen(
             }
         }
     }
+
+    if (showMembers) {
+        GroupMembersDialog(
+            title = state.groupTitle ?: "群成员",
+            members = state.groupMembers,
+            onDismiss = { showMembers = false },
+        )
+    }
+}
+
+@Composable
+private fun GroupMembersDialog(title: String, members: List<com.aichat.app.domain.model.Friend>, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                members.forEach { member ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        com.aichat.app.ui.components.FriendAvatar(avatar = member.avatar, size = 32.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(member.name, style = MaterialTheme.typography.bodyMedium)
+                            if (member.signature.isNotBlank()) {
+                                Text(
+                                    member.signature,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
 }
 
 @Composable
 private fun MessageBubble(
     message: Message,
     friendAvatar: String,
+    senderName: String? = null,
     isStreaming: Boolean,
     onRegenerate: () -> Unit,
     onEdit: () -> Unit,
@@ -174,6 +238,14 @@ private fun MessageBubble(
             Spacer(Modifier.width(8.dp))
         }
         Column(horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
+            if (senderName != null) {
+                Text(
+                    text = senderName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+                )
+            }
             Surface(
                 shape = RoundedCornerShape(
                     topStart = if (isUser) 16.dp else 4.dp,
@@ -282,12 +354,15 @@ private fun Avatar(text: String) {
 private fun ChatInputBar(
     value: String,
     editing: Boolean,
+    isGroup: Boolean,
+    members: List<com.aichat.app.domain.model.Friend>,
     onValueChange: (String) -> Unit,
     isGenerating: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onCancelEdit: () -> Unit,
 ) {
+    var mentionMenu by remember { mutableStateOf(false) }
     Surface(tonalElevation = 2.dp, shadowElevation = 4.dp) {
         Column(Modifier.fillMaxWidth()) {
             if (editing) {
@@ -308,10 +383,38 @@ private fun ChatInputBar(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                if (isGroup && !isGenerating) {
+                    Box {
+                        IconButton(onClick = { mentionMenu = true }, enabled = members.isNotEmpty()) {
+                            Text("@", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                        DropdownMenu(expanded = mentionMenu, onDismissRequest = { mentionMenu = false }) {
+                            members.forEach { member ->
+                                DropdownMenuItem(
+                                    text = { Text("@${member.name}") },
+                                    leadingIcon = { com.aichat.app.ui.components.FriendAvatar(avatar = member.avatar, size = 24.dp) },
+                                    onClick = {
+                                        val prefix = if (value.isBlank() || value.endsWith(" ")) "" else " "
+                                        onValueChange("$value$prefix@${member.name} ")
+                                        mentionMenu = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = value,
                     onValueChange = onValueChange,
-                    placeholder = { Text(if (editing) "修改后重新发送…" else "发消息…") },
+                    placeholder = {
+                        Text(
+                            when {
+                                editing -> "修改后重新发送…"
+                                isGroup -> "发消息…（@成员 可指定谁回复）"
+                                else -> "发消息…"
+                            }
+                        )
+                    },
                     modifier = Modifier.weight(1f),
                     maxLines = 4,
                     enabled = !isGenerating,

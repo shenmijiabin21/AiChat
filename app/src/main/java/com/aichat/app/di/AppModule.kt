@@ -68,6 +68,9 @@ object AppModule {
     fun provideMemoryDao(db: AiChatDatabase): MemoryDao = db.memoryDao()
 
     @Provides
+    fun provideGroupMemberDao(db: AiChatDatabase): com.aichat.app.data.local.GroupMemberDao = db.groupMemberDao()
+
+    @Provides
     @Singleton
     fun provideOpenAiCompatApi(client: OpenAiCompatClient): OpenAiCompatApi = client
 

@@ -18,11 +18,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -55,6 +57,7 @@ fun ContactsScreen(
     onFriendClick: (String) -> Unit = {},
     onAddFriend: () -> Unit = {},
     onOpenMemories: (String) -> Unit = {},
+    onCreateGroup: () -> Unit = {},
     viewModel: ContactsViewModel = hiltViewModel(),
 ) {
     val friends by viewModel.friends.collectAsState()
@@ -78,6 +81,22 @@ fun ContactsScreen(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentPadding = PaddingValues(bottom = 96.dp),
             ) {
+                item(key = "create_group") {
+                    ListItem(
+                        leadingContent = {
+                            Box(
+                                modifier = Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.GroupAdd, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+                            }
+                        },
+                        headlineContent = { Text("发起群聊", fontWeight = FontWeight.Medium) },
+                        supportingContent = { Text("选择多位 AI 好友，一起在群里聊天") },
+                        modifier = Modifier.clickable(onClick = onCreateGroup),
+                    )
+                    HorizontalDivider()
+                }
                 items(friends, key = { it.id }) { friend ->
                     FriendRow(
                         friend = friend,

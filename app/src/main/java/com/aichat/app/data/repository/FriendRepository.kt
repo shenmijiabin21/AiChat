@@ -22,6 +22,7 @@ class FriendRepository @Inject constructor(
     private val messageDao: MessageDao,
     private val memoryDao: com.aichat.app.data.local.MemoryDao,
     private val avatarStore: com.aichat.app.data.avatar.AvatarStore,
+    private val groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
 ) {
     val friends: Flow<List<Friend>> = friendDao.observeAll().map { list -> list.map { it.toDomain() } }
 
@@ -138,6 +139,8 @@ class FriendRepository @Inject constructor(
             threadDao.delete(thread.id)
         }
         memoryDao.deleteByFriend(friend.id)
+        // 从所有群聊中移除该好友，避免群里残留已删除的成员。
+        groupMemberDao.deleteByFriend(friend.id)
         avatarStore.delete(friend.avatar)
         friendDao.delete(friend.id)
     }

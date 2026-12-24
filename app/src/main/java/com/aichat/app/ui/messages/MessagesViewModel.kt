@@ -2,13 +2,16 @@ package com.aichat.app.ui.messages
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aichat.app.data.local.GroupMemberDao
 import com.aichat.app.data.repository.ChatRepository
 import com.aichat.app.data.repository.FriendRepository
+import com.aichat.app.data.repository.GroupRepository
 import com.aichat.app.data.repository.MaintenanceRepository
 import com.aichat.app.data.repository.MemoryRepository
 import com.aichat.app.domain.model.ChatThread
 import com.aichat.app.domain.model.Friend
 import com.aichat.app.domain.model.MemorySource
+import com.aichat.app.domain.model.ThreadType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -19,12 +22,23 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-data class ThreadItem(val thread: ChatThread, val friend: Friend?)
+data class ThreadItem(
+    val thread: ChatThread,
+    val friend: Friend?,
+    /** 群聊成员（私聊为空）。 */
+    val groupMembers: List<Friend> = emptyList(),
+) {
+    val isGroup: Boolean get() = thread.type == ThreadType.GROUP
+    val title: String get() = thread.title?.takeIf { it.isNotBlank() } ?: friend?.name ?: if (isGroup) "群聊" else "聊天"
+    val avatar: String get() = if (isGroup) "👥" else friend?.avatar ?: "💬"
+}
 
 @HiltViewModel
 class MessagesViewModel @Inject constructor(
     private val chatRepository: ChatRepository,
     friendRepository: FriendRepository,
+    private val groupRepository: GroupRepository,
+    private val groupMemberDao: GroupMemberDao,
     private val maintenanceRepository: MaintenanceRepository,
     private val memoryRepository: MemoryRepository,
 ) : ViewModel() {
@@ -32,7 +46,9 @@ class MessagesViewModel @Inject constructor(
     val items: StateFlow<List<ThreadItem>> =
         combine(chatRepository.threads, friendRepository.friends) { threads, friends ->
             val byId = friends.associateBy { it.id }
-            threads.map { ThreadItem(it, it.friendId?.let(byId::get)) }
+            threads.map { thread ->
+                ThreadItem(thread, thread.friendId?.let(byId::get))
+            }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _busy = MutableStateFlow(false)
@@ -47,7 +63,7 @@ class MessagesViewModel @Inject constructor(
     fun setMuted(threadId: String, muted: Boolean) = viewModelScope.launch { chatRepository.setMuted(threadId, muted) }
 
     /**
-     * 删除聊天记录：先把会话历史提炼为长期记忆（归属该好友），再清空消息。
+     * 删除聊天记录：私聊把历史提炼为长期记忆（归属该好友），再清空消息；群聊直接清空。
      * 记忆生成失败不影响删除，但会在提示里说明。
      */
     fun clearThreadWithMemory(threadId: String) {
@@ -55,6 +71,13 @@ class MessagesViewModel @Inject constructor(
         viewModelScope.launch {
             _busy.value = true
             _message.value = null
+            val thread = chatRepository.thread(threadId)
+            if (thread?.type == ThreadType.GROUP) {
+                chatRepository.clearThread(threadId)
+                _busy.value = false
+                _message.value = "已清空群聊记录"
+                return@launch
+            }
             val memoriesCreated = runCatching {
                 maintenanceRepository.extractMemoriesFromThread(threadId, MemorySource.DELETED_CHAT)
             }.getOrElse { 0 }
@@ -65,6 +88,17 @@ class MessagesViewModel @Inject constructor(
             } else {
                 "已删除聊天记录（没有可提炼的新记忆）"
             }
+        }
+    }
+
+    /** 删除整个群聊（会话 + 成员关系 + 消息）。 */
+    fun deleteGroup(threadId: String) {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            groupRepository.deleteGroup(threadId)
+            _busy.value = false
+            _message.value = "已删除群聊"
         }
     }
 
@@ -83,4 +117,7 @@ class MessagesViewModel @Inject constructor(
             }
         }
     }
+
+    /** 群聊成员（展示用，按需加载）。 */
+    suspend fun loadMembers(threadId: String): List<Friend> = groupRepository.members(threadId)
 }

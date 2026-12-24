@@ -97,13 +97,27 @@ fun AiChatApp() {
                 modifier = Modifier.padding(innerPadding),
             ) {
                 composable("messages") {
-                    MessagesScreen(onThreadClick = { threadId -> navController.navigate("chat/$threadId") })
+                    MessagesScreen(
+                        onThreadClick = { threadId -> navController.navigate("chat/$threadId") },
+                        onOpenGroupEdit = { threadId -> navController.navigate("group_edit?threadId=$threadId") },
+                    )
                 }
                 composable("contacts") {
                     com.aichat.app.ui.contacts.ContactsScreen(
                         onFriendClick = { friendId -> navController.navigate("chat/by_friend/$friendId") },
                         onAddFriend = { navController.navigate("friend_edit") },
                         onOpenMemories = { friendId -> navController.navigate("memories/$friendId") },
+                        onCreateGroup = { navController.navigate("group_edit") },
+                    )
+                }
+                composable("group_edit?threadId={threadId}") {
+                    com.aichat.app.ui.group.GroupEditScreen(
+                        onBack = { navController.popBackStack() },
+                        onCreated = { newThreadId ->
+                            navController.navigate("chat/$newThreadId") {
+                                popUpTo("group_edit?threadId={threadId}") { inclusive = true }
+                            }
+                        },
                     )
                 }
                 composable("memories/{friendId}") {

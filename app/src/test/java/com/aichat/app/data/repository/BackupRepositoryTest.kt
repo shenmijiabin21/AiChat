@@ -3,6 +3,8 @@ package com.aichat.app.data.repository
 import com.aichat.app.data.local.BackupResult
 import com.aichat.app.data.local.FriendDao
 import com.aichat.app.data.local.FriendEntity
+import com.aichat.app.data.local.GroupMemberDao
+import com.aichat.app.data.local.GroupMemberEntity
 import com.aichat.app.data.local.MemoryDao
 import com.aichat.app.data.local.MemoryEntity
 import com.aichat.app.data.local.MessageDao
@@ -82,12 +84,30 @@ class BackupRepositoryTest {
         override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.friendId == friendId } }
     }
 
+    private class FakeGroupMemberDao : GroupMemberDao {
+        val items = LinkedHashMap<String, GroupMemberEntity>()
+        override suspend fun listByThread(threadId: String): List<GroupMemberEntity> =
+            items.values.filter { it.threadId == threadId }.sortedBy { it.sortOrder }
+        override fun observeByThread(threadId: String): Flow<List<GroupMemberEntity>> =
+            flowOf(items.values.filter { it.threadId == threadId })
+        override suspend fun listAll(): List<GroupMemberEntity> = items.values.toList()
+        override suspend fun maxSortOrder(threadId: String): Int =
+            items.values.filter { it.threadId == threadId }.maxOfOrNull { it.sortOrder } ?: -1
+        override suspend fun upsertAll(items: List<GroupMemberEntity>) {
+            items.forEach { this.items["${it.threadId}/${it.friendId}"] = it }
+        }
+        override suspend fun delete(threadId: String, friendId: String) { items.remove("$threadId/$friendId") }
+        override suspend fun deleteByThread(threadId: String) { items.values.removeAll { it.threadId == threadId } }
+        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.friendId == friendId } }
+    }
+
     private val friends = FakeFriendDao()
     private val threads = FakeThreadDao()
     private val messages = FakeMessageDao()
     private val providers = FakeProviderDao()
     private val memories = FakeMemoryDao()
-    private val repository = BackupRepository(friends, threads, messages, providers, memories)
+    private val groups = FakeGroupMemberDao()
+    private val repository = BackupRepository(friends, threads, messages, providers, memories, groups)
 
     private fun seed() {
         friends.items["f1"] = FriendEntity(
@@ -129,7 +149,7 @@ class BackupRepositoryTest {
     fun `round trip import restores entities into empty stores`() = runTest {
         seed()
         val json = repository.exportJson()
-        val target = BackupRepository(FakeFriendDao(), FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao())
+        val target = BackupRepository(FakeFriendDao(), FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(), FakeGroupMemberDao())
         val result = target.importJson(json)
         assertTrue(result is BackupResult.Success)
         val stats = (result as BackupResult.Success).stats
@@ -149,7 +169,7 @@ class BackupRepositoryTest {
     fun `import resets missing image avatar to default emoji`() = runTest {
         val json = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"小艾","avatar":"avatars/missing.jpg"}]}"""
         val targetFriends = FakeFriendDao()
-        val target = BackupRepository(targetFriends, FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao())
+        val target = BackupRepository(targetFriends, FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(), FakeGroupMemberDao())
         val result = target.importJson(json)
         assertTrue(result is BackupResult.Success)
         assertEquals("🙂", targetFriends.items["f1"]?.avatar)
@@ -160,7 +180,7 @@ class BackupRepositoryTest {
         val json = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"小艾","avatar":"avatars/ok.jpg"}]}"""
         val targetFriends = FakeFriendDao()
         val target = BackupRepository(
-            targetFriends, FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(),
+            targetFriends, FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(), FakeGroupMemberDao(),
             avatarChecker = { it == "avatars/ok.jpg" },
         )
         target.importJson(json)
