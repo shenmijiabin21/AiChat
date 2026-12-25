@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 应用主题：窗口底色为浅色玻璃底，避免启动白闪 -->
+    <!-- 窗口与启动画面共用日间和夜间底色 -->
     <style name="Theme.AiChat" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
     </style>
 
-    <!-- 启动画面主题：Android 12+ 系统 Splash 与旧版本均使用玻璃渐变 + 徽标 -->
+    <!-- 启动画面主题：系统和 Compose 共用未套底板的水滴 -->
     <style name="Theme.AiChat.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/window_background</item>
-        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
-        <item name="windowSplashScreenAnimationDuration">600</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
         <item name="postSplashScreenTheme">@style/Theme.AiChat</item>
     </style>
 </resources>

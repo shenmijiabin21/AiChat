@@ -1,6 +1,5 @@
 package com.aichat.app.ui.contacts
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,9 +18,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GroupAdd
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.AlertDialog
@@ -52,6 +51,9 @@ import com.aichat.app.ui.components.EmptyPlaceholder
 import com.aichat.app.ui.components.FriendAvatar
 import com.aichat.app.ui.theme.LocalGlassStyle
 import com.aichat.app.ui.theme.glass
+import com.aichat.app.ui.theme.blueGlass
+import com.aichat.app.ui.theme.touchGlint
+import com.aichat.app.domain.role.RoleTemplateRegistry
 
 @Composable
 fun ContactsScreen(
@@ -79,7 +81,7 @@ fun ContactsScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // 页头：标题 + 粉丝数 + 右侧两个玻璃按钮（发起群聊 / 添加好友）
+        // 页头：标题 + 好友数 + 右侧两个玻璃按钮（发起群聊 / 添加好友）
         Row(
             modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 22.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -87,7 +89,7 @@ fun ContactsScreen(
             Column(Modifier.weight(1f)) {
                 Text("AI 伙伴", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = style.textPrimary, letterSpacing = 1.sp)
                 Text(
-                    "${friends.size} 位好友 · 点击好友开始聊天",
+                    "${friends.size} 位好友",
                     style = MaterialTheme.typography.labelMedium,
                     color = style.textSecondary,
                 )
@@ -138,22 +140,21 @@ fun ContactsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .glass(RoundedCornerShape(26.dp), strong = true, elevation = 8.dp)
+                            .glass(RoundedCornerShape(20.dp), strong = true, elevation = 5.dp)
+                            .touchGlint()
                             .clickable(onClick = onCreateGroup)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            modifier = Modifier.size(46.dp).background(style.accent, CircleShape),
+                            modifier = Modifier.size(42.dp).blueGlass(CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Filled.GroupAdd, contentDescription = null, tint = Color.White)
                         }
                         Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("发起群聊", style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
-                            Text("选择多位 AI 好友，一起在群里聊天", style = MaterialTheme.typography.labelMedium, color = style.textSecondary)
-                        }
+                        Text("发起群聊", style = MaterialTheme.typography.titleMedium, color = style.textPrimary, modifier = Modifier.weight(1f))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = style.textSecondary)
                     }
                 }
                 items(friends, key = { it.id }) { friend ->
@@ -202,13 +203,13 @@ private fun FriendCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glass(RoundedCornerShape(26.dp), elevation = 8.dp)
+            .glass(RoundedCornerShape(22.dp), elevation = 5.dp)
             .clickable(onClick = onClick)
             .padding(start = 12.dp, end = 2.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.glass(CircleShape, strong = true, elevation = 2.dp).padding(2.dp)) {
-            FriendAvatar(avatar = friend.avatar, size = 48.dp)
+            FriendAvatar(avatar = friend.avatar, size = 54.dp)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -221,7 +222,7 @@ private fun FriendCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = friend.signature.ifBlank { "暂无个性签名" },
+                text = friend.signature.ifBlank { RoleTemplateRegistry.titleOf(friend.templateId) ?: "AI 伙伴" },
                 style = MaterialTheme.typography.labelMedium,
                 color = style.textSecondary,
                 maxLines = 1,
@@ -233,7 +234,7 @@ private fun FriendCard(
         }
         Box {
             IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = style.textSecondary)
+                Icon(Icons.Filled.MoreHoriz, contentDescription = "更多", tint = style.textSecondary)
             }
             androidx.compose.material3.DropdownMenu(
                 expanded = menuOpen,

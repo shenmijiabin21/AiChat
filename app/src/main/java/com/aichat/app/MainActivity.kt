@@ -21,6 +21,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
-        setContent { AiChatApp() }
+        // 旋转或恢复 Activity 时直接回到原页面，即使上次旋转发生在入场动画途中。
+        val animateLaunch = savedInstanceState == null
+        setContent { AiChatApp(animateLaunch = animateLaunch) }
     }
 }

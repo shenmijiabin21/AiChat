@@ -4,17 +4,18 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ChatBubble
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,13 +49,13 @@ import kotlinx.coroutines.withContext
 private data class Tab(val route: String, val labelRes: Int, val icon: ImageVector)
 
 private val Tabs = listOf(
-    Tab("messages", R.string.tab_messages, Icons.Filled.ChatBubble),
-    Tab("contacts", R.string.tab_partners, Icons.Filled.AutoAwesome),
-    Tab("me", R.string.tab_me, Icons.Filled.Person),
+    Tab("messages", R.string.tab_messages, Icons.Outlined.ChatBubbleOutline),
+    Tab("contacts", R.string.tab_partners, Icons.Outlined.Group),
+    Tab("me", R.string.tab_me, Icons.Outlined.Person),
 )
 
 @Composable
-fun AiChatApp() {
+fun AiChatApp(animateLaunch: Boolean = true) {
     val settingsViewModel: SettingsViewModel = hiltViewModel()
     val settings by settingsViewModel.settings.collectAsState()
     val badgesViewModel: AppBadgesViewModel = hiltViewModel()
@@ -75,6 +76,7 @@ fun AiChatApp() {
         // 低性能模式：关闭实时背景模糊，优先清晰流畅与省电。
         glassBlur = if (settings.lowPerformanceMode) 0f else settings.glassBlur,
         backdropImage = backdropImage,
+        lowPower = settings.lowPerformanceMode,
     ) {
         val view = androidx.compose.ui.platform.LocalView.current
         androidx.compose.runtime.SideEffect {
@@ -93,17 +95,7 @@ fun AiChatApp() {
         val isTab = Tabs.any { it.route == currentRoute }
 
         // 应用内玻璃启动动画：仅在首次进入时播放，之后转屏/返回不再出现。
-        var splashPlayed by rememberSaveable { mutableStateOf(false) }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = !splashPlayed,
-            enter = androidx.compose.animation.EnterTransition.None,
-            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(420)),
-        ) {
-            com.aichat.app.ui.splash.GlassSplashOverlay(
-                onFinished = { splashPlayed = true },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        var splashPlayed by remember { mutableStateOf(!animateLaunch) }
 
         GlassBackground {
             Box(Modifier.fillMaxSize()) {
@@ -117,7 +109,7 @@ fun AiChatApp() {
                 NavHost(
                     navController = navController,
                     startDestination = "messages",
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
                     enterTransition = {
                         val delta = tabDelta()
                         if (delta != 0) {
@@ -458,6 +450,10 @@ fun AiChatApp() {
                         },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
+                }
+                // 最后绘制启动层，避免页面的不透明背景遮住动画。
+                if (!splashPlayed) {
+                    com.aichat.app.ui.splash.GlassSplashOverlay { splashPlayed = true }
                 }
             }
         }

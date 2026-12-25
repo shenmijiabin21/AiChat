@@ -22,41 +22,41 @@ import java.io.File
 
 // 调色板与 Glass.kt 中的玻璃令牌保持一致：蓝紫主色 + 玻璃表面。
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF3B6CF6),
+    primary = Color(0xFF1555DC),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDCE5FF),
     onPrimaryContainer = Color(0xFF14235C),
-    secondary = Color(0xFF5B6788),
+    secondary = Color(0xFF465671),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFE3E8FF),
     onSecondaryContainer = Color(0xFF1B2450),
-    background = Color(0xFFEDF1FF),
-    onBackground = Color(0xFF141A33),
+    background = Color(0xFFE3F1FF),
+    onBackground = Color(0xFF0A1836),
     surface = Color.White,
-    onSurface = Color(0xFF141A33),
+    onSurface = Color(0xFF0A1836),
     surfaceVariant = Color(0xFFE6EAFF),
-    onSurfaceVariant = Color(0xFF5B6788),
+    onSurfaceVariant = Color(0xFF465671),
     surfaceContainer = Color(0xFFF2F4FF),
     outline = Color(0xFFB7BFE0),
     outlineVariant = Color(0xFFD5DAF5),
-    error = Color(0xFFE5484D),
+    error = Color(0xFFBB3045),
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF6C8CFF),
-    onPrimary = Color.White,
+    primary = Color(0xFF91CDFF),
+    onPrimary = Color(0xFF082351),
     primaryContainer = Color(0xFF2A3C8C),
     onPrimaryContainer = Color(0xFFDCE4FF),
-    secondary = Color(0xFF9FB0D4),
+    secondary = Color(0xFFB8C9E3),
     onSecondary = Color(0xFF0B1230),
     secondaryContainer = Color(0xFF253158),
     onSecondaryContainer = Color(0xFFE2E8FF),
-    background = Color(0xFF070C1E),
+    background = Color(0xFF0A142D),
     onBackground = Color(0xFFF2F5FF),
-    surface = Color(0xFF141D3C),
+    surface = Color(0xFF101E39),
     onSurface = Color(0xFFF2F5FF),
     surfaceVariant = Color(0xFF202B52),
-    onSurfaceVariant = Color(0xFF9FB0D4),
+    onSurfaceVariant = Color(0xFFB8C9E3),
     surfaceContainer = Color(0xFF101838),
     outline = Color(0xFF3C4A78),
     outlineVariant = Color(0xFF2A3560),
@@ -90,19 +90,21 @@ fun AiChatTheme(
     glassOpacity: Float = AppSettings.DEFAULT_GLASS_OPACITY,
     glassBlur: Float = AppSettings.DEFAULT_GLASS_BLUR,
     backdropImage: File? = null,
+    lowPower: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     val scaledDensity = remember(density, fontScale) {
         Density(density.density, density.fontScale * fontScale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE))
     }
-    val glass = remember(darkTheme, glassOpacity, glassBlur, backdropImage) {
+    val glass = remember(darkTheme, glassOpacity, glassBlur, backdropImage, lowPower) {
         glassStyleFor(
             dark = darkTheme,
             opacity = glassOpacity,
             blur = glassBlur,
             backdropImage = backdropImage,
             defaultOpacity = AppSettings.DEFAULT_GLASS_OPACITY,
+            lowPower = lowPower,
         )
     }
     CompositionLocalProvider(

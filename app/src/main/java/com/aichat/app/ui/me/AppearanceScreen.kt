@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,8 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +50,9 @@ import com.aichat.app.data.datastore.AppSettings
 import com.aichat.app.ui.components.GlassNavBar
 import com.aichat.app.ui.theme.LocalGlassStyle
 import com.aichat.app.ui.theme.glass
+import com.aichat.app.ui.theme.RibbonBackdrop
+import com.aichat.app.ui.theme.liquidGlass
+import com.aichat.app.ui.theme.blueGlass
 import kotlin.math.roundToInt
 
 @Composable
@@ -116,13 +116,7 @@ fun AppearanceScreen(
                             .fillMaxWidth()
                             .height(140.dp)
                             .clip(RoundedCornerShape(18.dp))
-                            .background(
-                                if (backgroundFile == null) {
-                                    Brush.linearGradient(listOf(Color(0xFF3B4FD8), Color(0xFF7A4CE0)))
-                                } else {
-                                    Brush.linearGradient(listOf(style.surfaceTop, style.surfaceBottom))
-                                }
-                            ),
+                            .background(style.surfaceBottom),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (backgroundFile != null) {
@@ -133,7 +127,13 @@ fun AppearanceScreen(
                                 modifier = Modifier.matchParentSize(),
                             )
                         } else {
-                            Text("默认极光渐变", color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                            RibbonBackdrop(style, Modifier.matchParentSize())
+                            Text(
+                                if (style.isDark) "深海极光" else "冰蓝水晶",
+                                color = style.textPrimary,
+                                modifier = Modifier.glass(CircleShape, elevation = 0.dp)
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -141,7 +141,7 @@ fun AppearanceScreen(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .glass(RoundedCornerShape(18.dp), strong = true, elevation = 2.dp)
+                                .liquidGlass(18.dp, elevation = 2.dp)
                                 .clickable(enabled = !importing) {
                                     pickBackground.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -163,7 +163,7 @@ fun AppearanceScreen(
                         if (hasBackground) {
                             Row(
                                 modifier = Modifier
-                                    .glass(RoundedCornerShape(18.dp), strong = true, elevation = 2.dp)
+                                    .liquidGlass(18.dp, elevation = 2.dp)
                                     .clickable { viewModel.clearChatBackground() }
                                     .padding(horizontal = 12.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -242,7 +242,7 @@ fun AppearanceScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "模糊作用于背景图与光斑，越大越朦胧",
+                        if (style.lowPower) "低性能模式下已暂停背景模糊" else "数值越大，背景越柔和",
                         style = MaterialTheme.typography.labelSmall,
                         color = style.textSecondary,
                     )
@@ -265,8 +265,7 @@ fun AppearanceScreen(
                         Box(
                             Modifier
                                 .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(Color(0xFF5B8CFF), Color(0xFF9A7BFF)))),
+                                .blueGlass(CircleShape),
                         )
                         Box(
                             Modifier

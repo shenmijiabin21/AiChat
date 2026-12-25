@@ -128,7 +128,7 @@ class ReminderReceiver : BroadcastReceiver() {
         )
         val text = reminder.note.ifBlank { "到点提醒" }
         val notification = NotificationCompat.Builder(context, AndroidReminderScheduler.CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(reminder.title.ifBlank { "本地提醒" })
             .setContentText(text)
             .setAutoCancel(true)

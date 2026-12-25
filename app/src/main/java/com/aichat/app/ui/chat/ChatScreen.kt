@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,8 +20,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,7 +36,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
@@ -52,7 +52,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
@@ -79,15 +79,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,9 +92,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
-import com.aichat.app.R
 import com.aichat.app.data.attachment.AttachmentRefs
-import com.aichat.app.data.avatar.AvatarRefs
 import com.aichat.app.data.datastore.AppSettings
 import com.aichat.app.domain.group.GroupMemberReplyStatus
 import com.aichat.app.domain.group.GroupMemberRoundState
@@ -110,12 +104,19 @@ import com.aichat.app.domain.model.MessageStatus
 import com.aichat.app.ui.components.FriendAvatar
 import com.aichat.app.ui.theme.LocalGlassStyle
 import com.aichat.app.ui.theme.glass
+import com.aichat.app.ui.theme.GlassBackground
+import com.aichat.app.ui.theme.blueGlass
+import com.aichat.app.ui.theme.liquidGlass
+import com.aichat.app.ui.theme.touchGlint
+import com.aichat.app.domain.role.CapabilityIds
+import com.aichat.app.domain.role.RoleTemplateRegistry
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     onBack: () -> Unit,
@@ -246,37 +247,11 @@ fun ChatScreen(
         }
     }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .imePadding()
-            .navigationBarsPadding(),
+    GlassBackground(
+        modifier = Modifier.fillMaxSize(),
+        image = backgroundFile,
+        inheritGlobal = true,
     ) {
-        // 聊天背景：用户上传的图片铺满并轻微模糊；未设置时透出全局背景。
-        if (backgroundFile != null) {
-            Box(Modifier.fillMaxSize()) {
-                AsyncImage(
-                    model = backgroundFile,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize(),
-                )
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    glass.backdrop.first().copy(alpha = 0.30f),
-                                    glass.backdrop.first().copy(alpha = 0.12f),
-                                    glass.backdrop.first().copy(alpha = 0.42f),
-                                )
-                            )
-                        ),
-                )
-            }
-        }
-
         Column(Modifier.fillMaxSize()) {
             ChatTopBar(
                 state = state,
@@ -370,7 +345,7 @@ fun ChatScreen(
                 }
             }
 
-            // 仅私聊且消息较少时，在顶部展示好友封面（设计图中的角色大图区）。
+            // 短私聊保留好友资料，收紧高度以便同时看见第一条回复。
             val showCover = !state.isGroup && messages.size <= 3 && state.friend != null
 
             LazyColumn(
@@ -564,15 +539,23 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     quickActions.forEach { action ->
-                        Text(
-                            text = action.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = glass.accent,
-                            modifier = Modifier
-                                .glass(RoundedCornerShape(16.dp), elevation = 0.dp)
+                        val icon = when (action.capabilityId) {
+                            CapabilityIds.COMPANION_MOOD_JOURNAL -> Icons.Filled.Favorite
+                            CapabilityIds.COMPANION_IMPORTANT_EVENTS -> Icons.Filled.BookmarkBorder
+                            CapabilityIds.STUDY_EXPLAIN, CapabilityIds.STUDY_QUIZ,
+                            CapabilityIds.STUDY_PROGRESS -> Icons.Filled.School
+                            else -> Icons.Filled.Checklist
+                        }
+                        Row(
+                            Modifier.glass(CircleShape, elevation = 2.dp).touchGlint()
                                 .clickable { viewModel.applyQuickPrompt(action.prompt) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                                .padding(horizontal = 13.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(icon, contentDescription = null, tint = glass.accent, modifier = Modifier.size(16.dp))
+                            Text(action.label, style = MaterialTheme.typography.labelLarge, color = glass.textPrimary)
+                        }
                     }
                     // 用户设置的问候提示：只填入输入框（替换当前草稿），不自动发送。
                     greetingSuggestions.forEach { prompt ->
@@ -581,9 +564,9 @@ fun ChatScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = glass.textPrimary,
                             modifier = Modifier
-                                .glass(RoundedCornerShape(16.dp), elevation = 0.dp)
+                                .glass(CircleShape, elevation = 2.dp).touchGlint()
                                 .clickable { viewModel.applyGreetingPrompt(prompt) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 13.dp, vertical = 9.dp),
                         )
                     }
                 }
@@ -591,6 +574,7 @@ fun ChatScreen(
 
             ChatInputBar(
                 value = state.input,
+                accent = effectiveAccent,
                 editing = state.editingMessageId != null,
                 isGroup = state.isGroup,
                 members = state.groupMembers,
@@ -762,18 +746,23 @@ fun ChatScreen(
                         }
                     }
                     Text("强调色", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         accentChoices.forEach { (value, label) ->
                             val selected = state.thread?.accentColor == value
                             Text(
                                 label,
-                                color = if (selected) Color.White else glass.textPrimary,
-                                style = MaterialTheme.typography.labelSmall,
+                                color = glass.textPrimary,
+                                style = MaterialTheme.typography.labelLarge,
                                 modifier = Modifier
                                     .glass(RoundedCornerShape(14.dp), strong = true, elevation = 0.dp)
                                     .then(
-                                        if (selected && value != null) {
-                                            Modifier.background(Color(value), RoundedCornerShape(14.dp))
+                                        if (selected) {
+                                            val swatch = value?.let { Color(it) } ?: glass.accent
+                                            Modifier.background(swatch.copy(alpha = .19f))
+                                                .border(1.5.dp, swatch, RoundedCornerShape(14.dp))
                                         } else Modifier
                                     )
                                     .clickable {
@@ -813,7 +802,7 @@ fun ChatScreen(
                             val selected = current == option
                             Text(
                                 text = option.toString(),
-                                color = if (selected) Color.White else glass.textPrimary,
+                                color = if (selected) glass.onAccent else glass.textPrimary,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier
                                     .glass(RoundedCornerShape(14.dp), strong = true, elevation = 0.dp)
@@ -985,8 +974,6 @@ private fun ChatTopBar(
                 overflow = TextOverflow.Ellipsis,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).background(glass.success, CircleShape))
-                Spacer(Modifier.width(5.dp))
                 Text(
                     text = if (state.isGroup) {
                         "${state.groupMembers.size} 位成员"
@@ -994,7 +981,10 @@ private fun ChatTopBar(
                         listOfNotNull(state.friend?.name, state.thread.archived.takeIf { it }?.let { "已归档" }, "话题")
                             .joinToString(" · ")
                     } else {
-                        state.friend?.model?.takeIf { it.isNotBlank() } ?: "在线"
+                        listOfNotNull(
+                            RoleTemplateRegistry.titleOf(state.friend?.templateId),
+                            state.friend?.model?.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ").ifBlank { state.friend?.signature.orEmpty().ifBlank { "AI 伙伴" } }
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = glass.textSecondary,
@@ -1014,7 +1004,7 @@ private fun ChatTopBar(
         Box {
             com.aichat.app.ui.GlassIconButton(
                 onClick = { menuOpen = true },
-                icon = Icons.Filled.MoreVert,
+                icon = Icons.Filled.MoreHoriz,
                 contentDescription = "更多",
             )
             DropdownMenu(
@@ -1175,106 +1165,21 @@ private fun versionInfoOf(state: ChatUiState, message: Message): MessageVersionI
     return state.versionsByGroup[key]?.takeIf { it.activeMessageId == message.id }
 }
 
-/** 好友封面：优先展示好友的图片头像，否则用蓝紫渐变 + 角色 emoji 构成封面卡片。 */
 @Composable
 private fun FriendCover(friend: Friend) {
     val glass = LocalGlassStyle.current
-    val context = LocalContext.current
-    val file = remember(friend.avatar) {
-        AvatarRefs.fileName(friend.avatar)
-            ?.let { File(File(context.filesDir, AvatarRefs.DIR), it).takeIf { f -> f.isFile } }
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(190.dp)
-            .padding(horizontal = 4.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(28.dp)),
-        contentAlignment = Alignment.Center,
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)
+            .glass(RoundedCornerShape(24.dp), elevation = 4.dp)
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (file != null) {
-            AsyncImage(
-                model = file,
-                contentDescription = friend.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color(0xFF6C6CFF).copy(alpha = 0.86f),
-                                Color(0xFF9C6BFF).copy(alpha = 0.72f),
-                                Color(0xFF4B4DDB).copy(alpha = 0.82f),
-                            )
-                        )
-                    ),
-            )
-            // 抽象光晕，营造人像海报的层次感
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val w = size.width
-                        val h = size.height
-                        onDrawBehind {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    listOf(Color.White.copy(alpha = 0.28f), Color.Transparent),
-                                    center = Offset(w * 0.22f, h * 0.25f),
-                                    radius = w * 0.42f,
-                                ),
-                                radius = w * 0.42f,
-                                center = Offset(w * 0.22f, h * 0.25f),
-                            )
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    listOf(Color(0xFFFFB0E0).copy(alpha = 0.34f), Color.Transparent),
-                                    center = Offset(w * 0.85f, h * 0.7f),
-                                    radius = w * 0.4f,
-                                ),
-                                radius = w * 0.4f,
-                                center = Offset(w * 0.85f, h * 0.7f),
-                            )
-                        }
-                    },
-            )
-            FriendAvatar(avatar = friend.avatar, size = 108.dp)
-        }
-        // 底部渐隐到页面背景色，让封面自然过渡到聊天内容
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(56.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, glass.backdrop.first().copy(alpha = 0.85f))
-                    )
-                ),
-        )
-        Column(
-            modifier = Modifier.align(Alignment.BottomStart).padding(horizontal = 18.dp, vertical = 12.dp),
-        ) {
-            Text(
-                text = friend.name,
-                fontSize = 20.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 2f), 6f)),
-            )
+        FriendAvatar(avatar = friend.avatar, size = 64.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(friend.name, style = MaterialTheme.typography.titleMedium, color = glass.textPrimary)
             if (friend.signature.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = friend.signature,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = Color.White.copy(alpha = 0.88f),
-                )
+                Text(friend.signature, style = MaterialTheme.typography.bodyMedium, color = glass.textSecondary)
             }
         }
     }
@@ -1352,12 +1257,7 @@ private fun MessageBubble(
     val isUser = message.senderType == MessageSender.USER
     val glass = LocalGlassStyle.current
     val context = LocalContext.current
-    val bubbleShape = RoundedCornerShape(
-        topStart = if (isUser) 20.dp else 6.dp,
-        topEnd = if (isUser) 6.dp else 20.dp,
-        bottomStart = 20.dp,
-        bottomEnd = 20.dp,
-    )
+    val bubbleShape = RoundedCornerShape(20.dp)
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -1368,7 +1268,10 @@ private fun MessageBubble(
             FriendAvatar(avatar = friendAvatar, size = 34.dp)
             Spacer(Modifier.width(8.dp))
         }
-        Column(horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+        ) {
             if (senderName != null) {
                 Text(
                     text = senderName,
@@ -1382,24 +1285,9 @@ private fun MessageBubble(
                     .widthIn(max = 292.dp)
                     .then(
                         if (isUser) {
-                            // 用户气泡：蓝紫渐变 + 高光边
-                            Modifier
-                                .clip(bubbleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFF4C7BFF), Color(0xFF5B63F5), Color(0xFF7A5CF0)),
-                                    ),
-                                    bubbleShape,
-                                )
-                                .border(
-                                    1.dp,
-                                    Brush.linearGradient(
-                                        listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.08f)),
-                                    ),
-                                    bubbleShape,
-                                )
+                            Modifier.blueGlass(bubbleShape, accent)
                         } else {
-                            Modifier.glass(bubbleShape, strong = true, elevation = 6.dp)
+                            Modifier.glass(bubbleShape, strong = true, elevation = 4.dp)
                         }
                     )
                     .clickable { menuOpen = true },
@@ -1689,6 +1577,7 @@ private fun GroupMembersDialog(title: String, members: List<Friend>, onDismiss: 
 @Composable
 private fun ChatInputBar(
     value: String,
+    accent: Color,
     editing: Boolean,
     isGroup: Boolean,
     members: List<Friend>,
@@ -1749,28 +1638,31 @@ private fun ChatInputBar(
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth()
+                .liquidGlass(radius = 30.dp, elevation = 10.dp)
+                .padding(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 图片入口：选择图片（最多 4 张），发送前预览可移除。
             if (!isGenerating && !editing) {
-                com.aichat.app.ui.GlassIconButton(
+                IconButton(
                     onClick = onPickImage,
-                    icon = Icons.Filled.Image,
-                    contentDescription = "添加图片",
-                    tint = if (hasPendingImages) glass.accent else glass.textPrimary,
-                )
-                Spacer(Modifier.width(8.dp))
+                    modifier = Modifier.size(42.dp).glass(CircleShape, elevation = 1.dp).touchGlint(),
+                ) {
+                    Icon(Icons.Filled.Add, "添加图片", tint = if (hasPendingImages) accent else glass.textPrimary)
+                }
+                Spacer(Modifier.width(5.dp))
             }
             // 群聊 @ 成员入口：稳定绑定成员 id，同名/长名按最长匹配。
             if (isGroup && !isGenerating) {
                 Box {
-                    com.aichat.app.ui.GlassIconButton(
+                    IconButton(
                         onClick = { mentionMenu = true },
-                        icon = Icons.Filled.AttachFile,
-                        contentDescription = "提及群成员",
                         enabled = members.isNotEmpty(),
-                    )
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(Icons.Filled.AlternateEmail, "提及群成员", tint = glass.textPrimary, modifier = Modifier.size(20.dp))
+                    }
                     DropdownMenu(
                         expanded = mentionMenu,
                         onDismissRequest = { mentionMenu = false },
@@ -1789,14 +1681,16 @@ private fun ChatInputBar(
                         }
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(3.dp))
             }
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 46.dp)
-                    .glass(RoundedCornerShape(23.dp), strong = true, elevation = 10.dp)
-                    .padding(horizontal = 6.dp),
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(glass.surfaceBottom.copy(alpha = if (glass.isDark) .68f else .57f))
+                    .border(1.dp, glass.border, RoundedCornerShape(22.dp))
+                    .padding(horizontal = 3.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BasicTextField(
@@ -1804,7 +1698,7 @@ private fun ChatInputBar(
                     onValueChange = onValueChange,
                     enabled = !isGenerating,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = glass.textPrimary),
-                    cursorBrush = SolidColor(glass.accent),
+                    cursorBrush = SolidColor(accent),
                     maxLines = 4,
                     modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                     decorationBox = { innerTextField ->
@@ -1818,7 +1712,7 @@ private fun ChatInputBar(
                                         isListening -> "正在聆听…"
                                         editing -> "修改后重新发送…"
                                         isGroup -> "发消息…（@成员 可指定谁回复）"
-                                        else -> "输入消息…"
+                                        else -> "发消息…"
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = glass.textSecondary,
@@ -1852,43 +1746,27 @@ private fun ChatInputBar(
                     }
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            if (isGenerating) {
-                // 发送键：蓝紫渐变圆形按钮（停止生成时显示停止图标）
-                IconButton(
-                    onClick = onStop,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(Color(0xFF5B8CFF), Color(0xFF6B5BF5)))),
-                ) {
-                    Icon(Icons.Filled.Stop, contentDescription = "停止生成", tint = Color.White)
-                }
-            } else {
-                val sendEnabled = enabled && (value.isNotBlank() || hasPendingImages)
-                IconButton(
-                    onClick = onSend,
-                    enabled = sendEnabled,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (sendEnabled) {
-                                Brush.linearGradient(listOf(Color(0xFF5B8CFF), Color(0xFF9A7BFF)))
-                            } else {
-                                Brush.linearGradient(
-                                    listOf(glass.textSecondary.copy(alpha = 0.35f), glass.textSecondary.copy(alpha = 0.25f))
-                                )
-                            }
-                        ),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = if (editing) "重新发送" else "发送",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+            Spacer(Modifier.width(5.dp))
+            val canSend = enabled && (value.isNotBlank() || hasPendingImages)
+            val active = isGenerating || canSend
+            IconButton(
+                onClick = if (isGenerating) onStop else onSend,
+                enabled = active,
+                modifier = Modifier.size(44.dp).then(
+                    if (active) Modifier.blueGlass(CircleShape, accent).touchGlint()
+                    else Modifier.glass(CircleShape, elevation = 0.dp),
+                ),
+            ) {
+                Icon(
+                    imageVector = if (isGenerating) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
+                    contentDescription = when {
+                        isGenerating -> "停止生成"
+                        editing -> "重新发送"
+                        else -> "发送"
+                    },
+                    tint = if (active) Color.White else glass.textSecondary,
+                    modifier = Modifier.size(21.dp),
+                )
             }
         }
     }

@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +41,7 @@ import com.aichat.app.domain.model.ImportantEvent
 import com.aichat.app.domain.model.MoodEntry
 import com.aichat.app.domain.role.ReminderTime
 import com.aichat.app.ui.components.GlassNavBar
+import com.aichat.app.ui.components.RoleTabs
 import com.aichat.app.ui.theme.LocalGlassStyle
 import com.aichat.app.ui.theme.glass
 import com.aichat.app.ui.theme.glassTextFieldColors
@@ -68,11 +68,11 @@ fun CompanionPanelScreen(
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         GlassNavBar(title = "${state.friendName.ifBlank { "好友" }} · 陪伴记录", onBack = onBack)
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("心情日记（${moods.size}）") })
-            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("重要回忆（${events.size}）") })
-            FilterChip(selected = tab == 2, onClick = { tab = 2 }, label = { Text("问候提示（${state.greetingPrompts.size}）") })
-        }
+        RoleTabs(
+            sections = listOf("心情日记" to moods.size, "重要回忆" to events.size, "问候提示" to state.greetingPrompts.size),
+            selected = tab,
+            onSelect = { tab = it },
+        )
         state.message?.let { text ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)

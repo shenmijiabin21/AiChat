@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +49,7 @@ import com.aichat.app.domain.model.TodoItem
 import com.aichat.app.domain.model.TodoStatus
 import com.aichat.app.domain.role.ReminderTime
 import com.aichat.app.ui.components.GlassNavBar
+import com.aichat.app.ui.components.RoleTabs
 import com.aichat.app.ui.theme.LocalGlassStyle
 import com.aichat.app.ui.theme.glass
 import com.aichat.app.ui.theme.glassTextFieldColors
@@ -78,10 +78,11 @@ fun LifePanelScreen(
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         GlassNavBar(title = "${state.friendName.ifBlank { "管家" }} · 生活计划", onBack = onBack)
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("待办（${todos.size}）") })
-            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("提醒（${reminders.size}）") })
-        }
+        RoleTabs(
+            sections = listOf("待办" to todos.size, "提醒" to reminders.size),
+            selected = tab,
+            onSelect = { tab = it },
+        )
         state.message?.let { text ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)

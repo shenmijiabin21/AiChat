@@ -1,24 +1,20 @@
 package com.aichat.app.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Badge
@@ -31,20 +27,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aichat.app.ui.theme.LocalGlassStyle
-import com.aichat.app.ui.theme.glass
+import com.aichat.app.ui.theme.liquidGlass
+import kotlin.math.abs
+import kotlin.math.sin
 
-/**
- * 悬浮「胶囊」底部导航：玻璃胶囊背景 + 透明高亮选中项（发光光晕 + 亮蓝图标/文字），支持角标。
- * 选中/取消时用弹簧动画驱动：图标缩放、光晕渐显、颜色渐变。
- */
 data class GlassTab(
     val route: String,
     val label: String,
@@ -59,52 +61,59 @@ fun GlassTabBar(
     onSelect: (GlassTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (tabs.isEmpty()) return
     val style = LocalGlassStyle.current
+    val selectedIndex = tabs.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
+    val index by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (style.lowPower) tween(0) else spring(dampingRatio = .78f, stiffness = 430f),
+        label = "selectedTab",
+    )
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+        modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .liquidGlass(44.dp, elevation = 12.dp)
+            .padding(5.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(66.dp)
-                .glass(RoundedCornerShape(33.dp), strong = true, elevation = 16.dp)
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
+        // 共用一个滑动透镜。移动时沿水平方向略微拉长，文字和未读角标保持原位。
+        Box(Modifier.matchParentSize().drawWithCache {
+            val slot = size.width / tabs.size
+            val fill = Brush.verticalGradient(
+                if (style.isDark) listOf(Color(0x994681CB), Color(0x88345EA6), Color(0xB3115291))
+                else listOf(Color(0xF2FFFFFF), Color(0x909CD9FF), Color(0xBB73CEFF)),
+            )
+            val rim = Brush.verticalGradient(listOf(Color.White, Color(0x55B8F1FF), Color(0xDDFFFFFF)))
+            val edge = Stroke(1.3.dp.toPx())
+            val radius = CornerRadius(size.height / 2f)
+            onDrawBehind {
+                val position = if (layoutDirection == LayoutDirection.Ltr) index else tabs.lastIndex - index
+                val stretch = abs(sin(position * Math.PI)).toFloat() * slot * .07f
+                val lens = Size(slot + stretch * 2, size.height)
+                translate(left = slot * position - stretch) {
+                    drawRoundRect(fill, size = lens, cornerRadius = radius)
+                    drawRoundRect(rim, size = lens, cornerRadius = radius, style = edge)
+                    val flare = Offset(lens.width * .32f, 0f)
+                    val r = size.height * .44f
+                    drawCircle(Brush.radialGradient(listOf(Color(0x9AFFFFFF), Color.Transparent), flare, r), r, flare)
+                }
+            }
+        })
+        Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
             tabs.forEach { tab ->
                 val selected = tab.route == currentRoute
-                val progress by animateFloatAsState(
-                    targetValue = if (selected) 1f else 0f,
-                    animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
-                    label = "tabProgress",
-                )
-                val iconScale by animateFloatAsState(
-                    targetValue = if (selected) 1f else 0.9f,
-                    animationSpec = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMediumLow),
-                    label = "tabIconScale",
-                )
-                val selectedColor = style.accent2
-                val iconTint by animateColorAsState(
-                    targetValue = if (selected) selectedColor else style.textPrimary.copy(alpha = 0.68f),
-                    animationSpec = tween(220),
-                    label = "tabIconTint",
-                )
-                val labelColor by animateColorAsState(
-                    targetValue = if (selected) selectedColor else style.textPrimary.copy(alpha = 0.68f),
-                    animationSpec = tween(220),
-                    label = "tabLabelColor",
+                val tint by animateColorAsState(
+                    if (selected) {
+                        if (style.isDark) Color(0xFFDDFAFF) else style.accent
+                    } else style.textPrimary,
+                    tween(if (style.lowPower) 0 else 190),
+                    label = "tabTint",
                 )
                 Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .clickable { onSelect(tab) }
-                        .padding(vertical = 6.dp),
+                    modifier = Modifier.weight(1f).clip(CircleShape)
+                        .selectable(selected = selected, role = Role.Tab) { onSelect(tab) }
+                        .heightIn(min = 52.dp).padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 ) {
                     BadgedBox(
                         badge = {
@@ -115,36 +124,12 @@ fun GlassTabBar(
                             }
                         },
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .scale(0.92f + 0.08f * progress)
-                                .background(
-                                    Brush.radialGradient(
-                                        listOf(
-                                            style.accent.copy(alpha = 0.32f * progress),
-                                            style.accent.copy(alpha = 0f),
-                                        ),
-                                    ),
-                                    CircleShape,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = iconTint,
-                                modifier = Modifier
-                                    .size(23.dp)
-                                    .scale(iconScale),
-                            )
-                        }
+                        Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
                     }
                     Text(
-                        text = tab.label,
-                        fontSize = 11.sp,
+                        tab.label, color = tint, fontSize = 12.sp, lineHeight = 17.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = labelColor,
+                        maxLines = 1,
                     )
                 }
             }
@@ -152,7 +137,6 @@ fun GlassTabBar(
     }
 }
 
-/** 圆形玻璃图标按钮（返回、更多等）。 */
 @Composable
 fun GlassIconButton(
     onClick: () -> Unit,
@@ -160,25 +144,22 @@ fun GlassIconButton(
     contentDescription: String?,
     tint: Color = LocalGlassStyle.current.textPrimary,
     enabled: Boolean = true,
-    size: androidx.compose.ui.unit.Dp = 42.dp,
+    size: Dp = 42.dp,
 ) {
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .glass(CircleShape, strong = true, elevation = 4.dp),
+        modifier = Modifier.size(size).liquidGlass(size / 2, elevation = 4.dp),
     ) {
-        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(20.dp))
+        Icon(
+            icon, contentDescription = contentDescription,
+            tint = if (enabled) tint else tint.copy(alpha = .45f),
+            modifier = Modifier.size(21.dp),
+        )
     }
 }
 
 @Composable
 fun GlassBackButton(onBack: () -> Unit) {
-    GlassIconButton(
-        onClick = onBack,
-        icon = Icons.AutoMirrored.Filled.ArrowBack,
-        contentDescription = "返回",
-    )
+    GlassIconButton(onClick = onBack, icon = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
@@ -50,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
@@ -66,6 +67,8 @@ import com.aichat.app.ui.components.EmptyPlaceholder
 import com.aichat.app.ui.components.FriendAvatar
 import com.aichat.app.ui.theme.LocalGlassStyle
 import com.aichat.app.ui.theme.glass
+import com.aichat.app.ui.theme.glassListRow
+import com.aichat.app.ui.theme.liquidGlass
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -140,7 +143,7 @@ fun MessagesScreen(
         SearchField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "搜索聊天、AI 伙伴或内容",
+            placeholder = "搜索聊天和 AI 伙伴",
             modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
         )
 
@@ -182,12 +185,9 @@ fun MessagesScreen(
                             )
                         }
                         item(key = "partners_row") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
+                            LazyRow(contentPadding = PaddingValues(horizontal = 10.dp)) {
                                 items(filteredPartners, key = { "partner-${it.id}" }) { friend ->
-                                    PartnerCard(friend = friend, onClick = { onFriendClick(friend.id) })
+                                    PartnerCard(friend, Modifier.fillParentMaxWidth(.25f)) { onFriendClick(friend.id) }
                                 }
                             }
                         }
@@ -201,10 +201,12 @@ fun MessagesScreen(
                                 modifier = Modifier.padding(start = 18.dp, end = 12.dp, top = 22.dp, bottom = 10.dp),
                             )
                         }
-                        items(filteredItems, key = { it.thread.id }) { item ->
-                            Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                        itemsIndexed(filteredItems, key = { _, item -> item.thread.id }) { index, item ->
+                            Box(Modifier.padding(horizontal = 14.dp)) {
                                 ThreadRow(
                                     item = item,
+                                    first = index == 0,
+                                    last = index == filteredItems.lastIndex,
                                     onClick = { onThreadClick(item.thread.id) },
                                     onTogglePinned = { viewModel.setPinned(item.thread.id, !item.thread.pinned) },
                                     onToggleMuted = { viewModel.setMuted(item.thread.id, !item.thread.muted) },
@@ -349,11 +351,11 @@ private fun SectionHeader(
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(action, fontSize = 12.sp, color = style.textSecondary)
+                Text(action, fontSize = 13.sp, color = style.accent)
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
-                    tint = style.textSecondary,
+                    tint = style.accent,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -372,8 +374,8 @@ private fun SearchField(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .glass(RoundedCornerShape(23.dp), elevation = 4.dp)
+            .heightIn(min = 46.dp)
+            .liquidGlass(26.dp, elevation = 4.dp)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -410,55 +412,29 @@ private fun SearchField(
 }
 
 @Composable
-private fun PartnerCard(friend: Friend, onClick: () -> Unit) {
+private fun PartnerCard(friend: Friend, modifier: Modifier, onClick: () -> Unit) {
     val style = LocalGlassStyle.current
     Column(
-        modifier = Modifier
-            .width(108.dp)
-            .glass(RoundedCornerShape(22.dp), elevation = 8.dp)
-            .clickable(onClick = onClick),
+        modifier = modifier.clip(RoundedCornerShape(22.dp)).clickable(onClick = onClick)
+            .padding(horizontal = 3.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // 上半部分：渐变头像底 + 大 emoji/图片
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(108.dp)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            style.accent.copy(alpha = 0.55f),
-                            style.accent2.copy(alpha = 0.45f),
-                        )
-                    )
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            FriendAvatar(avatar = friend.avatar, size = 68.dp)
+        Box(Modifier.glass(CircleShape, strong = true, elevation = 5.dp).padding(3.dp)) {
+            FriendAvatar(avatar = friend.avatar, size = 62.dp)
         }
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
-            Text(
-                text = friend.name,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = style.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = friend.signature.ifBlank { "AI 伙伴" },
-                fontSize = 11.sp,
-                color = style.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            friend.name, style = MaterialTheme.typography.bodyMedium, color = style.textPrimary,
+            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
 @Composable
 private fun ThreadRow(
     item: ThreadItem,
+    first: Boolean,
+    last: Boolean,
     onClick: () -> Unit,
     onTogglePinned: () -> Unit,
     onToggleMuted: () -> Unit,
@@ -479,12 +455,12 @@ private fun ThreadRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glass(RoundedCornerShape(22.dp), elevation = 6.dp)
+            .glassListRow(first, last)
             .clickable(onClick = onClick)
-            .padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = 12.dp, end = 3.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FriendAvatar(avatar = avatar, size = 50.dp)
+        FriendAvatar(avatar = avatar, size = 46.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -553,8 +529,8 @@ private fun ThreadRow(
             }
         }
         Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Text("⋮", style = MaterialTheme.typography.titleLarge, color = style.textSecondary)
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Filled.MoreHoriz, contentDescription = "会话操作", tint = style.textSecondary)
             }
             DropdownMenu(
                 expanded = menuOpen,

@@ -1,195 +1,152 @@
 package com.aichat.app.ui.splash
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.aichat.app.R
-import com.aichat.app.ui.theme.GlassBackground
 import com.aichat.app.ui.theme.LocalGlassStyle
-import kotlinx.coroutines.delay
+import com.aichat.app.ui.theme.RibbonBackdrop
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
-/**
- * 应用内玻璃启动动画：覆盖在首帧之上，播放约 1.5 秒后淡出。
- * 由系统 SplashScreen 结束后的第一帧衔接进来，保证「系统启动屏 → 应用内动画」视觉连续。
- */
+/** 0–260 ms 落下，320 ms 眨眼，回弹时掠过一束光，最后 220 ms 露出已经就绪的首页。 */
 @Composable
-fun GlassSplashOverlay(
-    onFinished: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+fun GlassSplashOverlay(onFinished: () -> Unit) {
     val style = LocalGlassStyle.current
-    val logoScale = remember { Animatable(0.72f) }
-    val halo = rememberInfiniteTransition(label = "halo")
-    val haloScale by halo.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.45f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = FastOutSlowInEasing), RepeatMode.Restart),
-        label = "haloScale",
-    )
-    val haloAlpha by halo.animateFloat(
-        initialValue = 0.42f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart),
-        label = "haloAlpha",
-    )
-    val halo2Scale by halo.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-            initialStartOffset = androidx.compose.animation.core.StartOffset(650),
-        ),
-        label = "halo2Scale",
-    )
-
-    LaunchedEffect(Unit) {
-        logoScale.animateTo(1f, spring(dampingRatio = 0.58f, stiffness = Spring.StiffnessLow))
-        delay(900)
-        onFinished()
+    val clock = remember { Animatable(0f) }
+    val blinking by remember { derivedStateOf { clock.value in 272f..384f } }
+    val finish by rememberUpdatedState(onFinished)
+    LaunchedEffect(style.lowPower) {
+        if (!style.lowPower) clock.animateTo(900f, tween(900, easing = LinearEasing))
+        finish()
     }
-
-    // 整体淡出由外层控制：这里用自身的 alpha 动画，从 1 到 0 后再回调会重叠，因此改为让外层包一个淡出动画。
-    Box(modifier.fillMaxSize()) {
-        // 不透明背景（复用与主界面相同的光斑背景，避免过渡闪烁）
-        GlassBackground {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        // 两圈向外扩散的光晕环
-                        Canvas(Modifier.size(190.dp).scale(haloScale)) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    listOf(style.accent.copy(alpha = haloAlpha), style.accent.copy(alpha = 0f)),
-                                    center = center,
-                                    radius = size.minDimension / 2f,
-                                ),
-                                radius = size.minDimension / 2f,
-                            )
-                        }
-                        Canvas(Modifier.size(170.dp).scale(halo2Scale)) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    listOf(style.accent2.copy(alpha = haloAlpha * 0.8f), style.accent2.copy(alpha = 0f)),
-                                    center = center,
-                                    radius = size.minDimension / 2f,
-                                ),
-                                radius = size.minDimension / 2f,
-                            )
-                        }
-                        GlassLogoBadge(Modifier.scale(logoScale.value))
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer { alpha = ((900f - clock.value) / 220f).coerceIn(0f, 1f) }
+            .background(colorResource(R.color.window_background))
+            // 过渡期间拦住触摸，不让手势落到尚不可见的会话上。
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        RibbonBackdrop(
+            style,
+            Modifier.fillMaxSize().graphicsLayer { alpha = (clock.value / 300f).coerceAtMost(1f) },
+            splash = true,
+        )
+        // 与 Theme.SplashScreen 的无底板 288dp 图层对齐，按同一尺寸绘制落点和涟漪。
+        Box(Modifier.size(288.dp)) {
+            Canvas(Modifier.fillMaxSize()) {
+                val t = clock.value
+                val landing = Offset(center.x, size.height * (82f / 108f + .114f))
+                val impact = (t / 260f).coerceIn(0f, 1f)
+                val w = size.width * (.24f + .21f * impact)
+                val h = size.height * .055f
+                drawOval(
+                    color = style.accent.copy(alpha = .12f * impact),
+                    topLeft = landing - Offset(w / 2, h / 2),
+                    size = Size(w, h),
+                )
+                repeat(2) { i ->
+                    val p = ((t - 252f - 95f * i) / 510f).coerceIn(0f, 1f)
+                    if (p > 0f && p < 1f) {
+                        val r = size.width * (.15f + .33f * p)
+                        drawOval(
+                            color = Color.White.copy(alpha = .93f * (1f - p)),
+                            topLeft = landing - Offset(r, r * .14f),
+                            size = Size(2 * r, r * .28f),
+                            style = Stroke(1.5.dp.toPx()),
+                        )
                     }
-                    Text(
-                        text = "AI 好友",
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp,
-                        color = style.textPrimary,
-                        modifier = Modifier
-                            .padding(top = 26.dp)
-                            .alpha(logoScale.value),
+                }
+            }
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    val t = clock.value
+                    val fall = (t / 260f).coerceAtMost(1f)
+                    val squash = sin(PI * ((t - 260f) / 130f).coerceIn(0f, 1f)).toFloat()
+                    val rebound = sin(PI * ((t - 390f) / 275f).coerceIn(0f, 1f)).toFloat()
+                    transformOrigin = TransformOrigin(.5f, 82f / 108f)
+                    translationY = size.height * (.114f * fall * fall - .061f * rebound)
+                    scaleY = 1f - .14f * squash + .035f * rebound
+                    scaleX = 1f / scaleY
+                },
+            ) {
+                Image(painterResource(R.drawable.drop_body), null, Modifier.fillMaxSize())
+                if (blinking) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val unit = size.width / 108f
+                        for (x in listOf(47f, 61f)) {
+                            val lid = Path().apply {
+                                moveTo((x - 3) * unit, 56 * unit)
+                                quadraticTo(x * unit, 51 * unit, (x + 3) * unit, 56 * unit)
+                            }
+                            drawPath(lid, Color(0xFF101E55), style = Stroke(1.35f * unit, cap = StrokeCap.Round))
+                        }
+                    }
+                } else {
+                    Image(painterResource(R.drawable.drop_eyes), null, Modifier.fillMaxSize())
+                }
+                Canvas(Modifier.fillMaxSize()) {
+                    val p = ((clock.value - 435f) / 345f).coerceIn(0f, 1f)
+                    if (p == 0f || p == 1f) return@Canvas
+                    val a = (1.08 - p) * PI
+                    val spot = Offset(
+                        center.x + size.width * .242f * cos(a).toFloat(),
+                        size.height * (.54f + .185f * sin(a).toFloat()),
                     )
-                    Text(
-                        text = "和你的 AI 伙伴聊聊天",
-                        style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                        color = style.textSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .alpha(logoScale.value),
-                    )
+                    val r = size.width * .072f * sin(PI * p).toFloat()
+                    drawCircle(Brush.radialGradient(listOf(Color.White, Color.Transparent), spot, r), r, spot)
+                    drawLine(Color.White, spot - Offset(0f, r), spot + Offset(0f, r), 1.dp.toPx())
+                    drawLine(Color.White, spot - Offset(r, 0f), spot + Offset(r, 0f), 1.dp.toPx())
                 }
             }
         }
     }
 }
 
-/** 玻璃圆盘徽标：渐变底 + 亮边 + 高光 + 内部白色气泡（与启动器图标一致的视觉）。 */
+/** 关于页使用和自适应图标相同的图层，按启动器可见区域裁切。 */
 @Composable
 fun GlassLogoBadge(modifier: Modifier = Modifier) {
-    val style = LocalGlassStyle.current
-    val shape = CircleShape
-    Box(
-        modifier = modifier
-            .size(108.dp)
-            .shadow(24.dp, shape, clip = false, ambientColor = style.shadow, spotColor = style.accent.copy(alpha = 0.5f))
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF63E6D2), Color(0xFF3CC8EC), Color(0xFF5E8CF7)),
-                    start = Offset(0f, 0f),
-                    end = Offset(600f, 600f),
-                ),
-                shape,
-            )
-            .border(
-                width = 1.5.dp,
-                brush = Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.85f), Color.White.copy(alpha = 0.15f)),
-                    start = Offset.Zero,
-                    end = Offset(400f, 400f),
-                ),
-                shape = shape,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        // 顶部玻璃高光
-        Canvas(Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0f)),
-                    center = Offset(size.width * 0.3f, size.height * 0.2f),
-                    radius = size.minDimension * 0.45f,
-                ),
-                radius = size.minDimension * 0.45f,
-                center = Offset(size.width * 0.3f, size.height * 0.2f),
-            )
+    val tile = RoundedCornerShape(24)
+    Box(modifier.size(88.dp).shadow(8.dp, tile).clip(tile)) {
+        for (part in listOf(R.drawable.ic_launcher_background, R.drawable.drop_body, R.drawable.drop_eyes)) {
+            Image(painterResource(part), null, Modifier.fillMaxSize().scale(1.42f))
         }
-        Image(
-            painter = painterResource(R.drawable.ic_launcher_foreground),
-            contentDescription = null,
-            modifier = Modifier.size(108.dp),
-        )
     }
 }

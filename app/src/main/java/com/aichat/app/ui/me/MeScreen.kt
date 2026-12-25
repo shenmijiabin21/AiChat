@@ -24,7 +24,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
@@ -32,10 +31,8 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -56,12 +53,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import com.aichat.app.BuildConfig
 import com.aichat.app.data.datastore.AppSettings
 import com.aichat.app.ui.GlassTabBarSpace
 import com.aichat.app.ui.components.UserAvatar
 import com.aichat.app.ui.theme.LocalGlassStyle
 import com.aichat.app.ui.theme.glass
+import com.aichat.app.ui.theme.glassListRow
+import com.aichat.app.ui.theme.touchGlint
 
 @Composable
 fun MeScreen(
@@ -83,10 +81,9 @@ fun MeScreen(
 ) {
     val userNameDraft by viewModel.userNameDraft.collectAsState()
     val style = LocalGlassStyle.current
-    val shownName = (userNameDraft ?: settings.userName).ifBlank { "林知夏" }
+    val shownName = (userNameDraft ?: settings.userName).ifBlank { "用户" }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showNicknameDialog by remember { mutableStateOf(false) }
-    var showLowPerfSwitch by remember { mutableStateOf(false) }
 
     val pickAvatar = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -95,8 +92,8 @@ fun MeScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState()),
     ) {
         // 顶部栏：大标题 + 设置按钮
         Row(
@@ -123,15 +120,18 @@ fun MeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .glass(RoundedCornerShape(26.dp), elevation = 7.dp)
+                .touchGlint()
                 .clickable { showNicknameDialog = true }
-                .padding(horizontal = 22.dp, vertical = 14.dp),
+                .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box {
+            Box(Modifier.glass(CircleShape, strong = true, elevation = 5.dp).padding(3.dp)) {
                 UserAvatar(
                     name = shownName,
                     avatar = settings.userAvatar,
-                    size = 86.dp,
+                    size = 68.dp,
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable { pickAvatar.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -142,6 +142,9 @@ fun MeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = shownName,
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = style.textPrimary,
@@ -155,7 +158,7 @@ fun MeScreen(
                     )
                 }
                 Text(
-                    text = "与 AI 伙伴一起，探索更多可能",
+                    text = "点头像换照片，点昵称编辑",
                     style = MaterialTheme.typography.bodyMedium,
                     color = style.textSecondary,
                     modifier = Modifier.padding(top = 4.dp),
@@ -165,10 +168,9 @@ fun MeScreen(
 
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 我的 AI
             MeCard(
+                first = true,
                 icon = Icons.Filled.AutoAwesome,
                 title = "我的 AI",
                 subtitle = "管理我的 AI 伙伴，创建专属角色",
@@ -185,19 +187,21 @@ fun MeScreen(
             )
             // 主题与外观
             MeCard(
+                last = true,
                 icon = Icons.Filled.Palette,
                 title = "主题与外观",
-                subtitle = "更换主题、调整强调色与界面效果",
+                subtitle = "更换背景，调整玻璃效果",
                 onClick = onOpenAppearance,
-                accentTint = Color(0xFF7C9BFF),
+                accentTint = style.accent,
             )
-            // 聊天记录
+            Spacer(Modifier.height(14.dp))
             MeCard(
+                first = true,
                 icon = Icons.Filled.History,
                 title = "聊天记录",
                 subtitle = "查看、搜索与管理历史对话",
                 onClick = onOpenHistory,
-                accentTint = Color(0xFF9A7BFF),
+                accentTint = style.accent2,
             )
             // 收藏消息
             MeCard(
@@ -209,19 +213,21 @@ fun MeScreen(
             )
             // 全局记忆
             MeCard(
+                last = true,
                 icon = Icons.Filled.Public,
                 title = "全局记忆",
                 subtitle = "所有好友共享的长期记忆",
                 onClick = onOpenGlobalMemories,
-                accentTint = Color(0xFF4DB6AC),
+                accentTint = style.success,
             )
-            // 关于应用
+            Spacer(Modifier.height(14.dp))
             MeCard(
+                first = true, last = true,
                 icon = Icons.Filled.Info,
                 title = "关于应用",
                 subtitle = "版本信息、使用帮助与反馈",
                 onClick = onOpenAbout,
-                accentTint = Color(0xFF6C8CFF),
+                accentTint = style.accent,
             )
 
             if (!importMessage.isNullOrBlank()) {
@@ -236,7 +242,7 @@ fun MeScreen(
                 )
             }
 
-            Spacer(Modifier.size(GlassTabBarSpace - 12.dp))
+            Spacer(Modifier.size(GlassTabBarSpace))
         }
     }
 
@@ -278,7 +284,10 @@ fun MeScreen(
             containerColor = style.surfaceBottom,
             title = { Text("设置") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     SettingsItem(
                         title = "深色模式",
                         subtitle = settings.themeMode.label,
@@ -359,20 +368,22 @@ private fun MeCard(
     subtitle: String,
     onClick: () -> Unit,
     accentTint: Color,
+    first: Boolean = false,
+    last: Boolean = false,
 ) {
     val style = LocalGlassStyle.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glass(RoundedCornerShape(26.dp), elevation = 8.dp)
+            .glassListRow(first, last)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 15.dp),
+            .padding(horizontal = 15.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
+                .size(40.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(Brush.linearGradient(listOf(accentTint.copy(alpha = 0.28f), accentTint.copy(alpha = 0.14f)))),
             contentAlignment = Alignment.Center,
         ) {

@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +34,7 @@ import com.aichat.app.domain.model.StudyAttempt
 import com.aichat.app.domain.model.StudyTopic
 import com.aichat.app.domain.role.TopicStat
 import com.aichat.app.ui.components.GlassNavBar
+import com.aichat.app.ui.components.RoleTabs
 import com.aichat.app.ui.theme.LocalGlassStyle
 import com.aichat.app.ui.theme.glass
 import java.text.SimpleDateFormat
@@ -68,10 +68,11 @@ fun StudyPanelScreen(
                 }
             },
         )
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("进度与薄弱点（${data.topics.size}）") })
-            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("练习记录（${data.attempts.size}）") })
-        }
+        RoleTabs(
+            sections = listOf("进度与薄弱点" to data.topics.size, "练习记录" to data.attempts.size),
+            selected = tab,
+            onSelect = { tab = it },
+        )
         state.message?.let { text ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
