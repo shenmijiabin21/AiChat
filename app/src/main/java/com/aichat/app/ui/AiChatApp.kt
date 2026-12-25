@@ -204,6 +204,14 @@ fun AiChatApp() {
                 composable("memories/{friendId}") {
                     com.aichat.app.ui.memories.MemoriesScreen(onBack = { navController.popBackStack() })
                 }
+                composable("panel/{panel}/{friendId}") { entry ->
+                    val panel = entry.arguments?.getString("panel").orEmpty()
+                    when (panel) {
+                        "companion" -> com.aichat.app.ui.companion.CompanionPanelScreen(onBack = { navController.popBackStack() })
+                        "study" -> com.aichat.app.ui.study.StudyPanelScreen(onBack = { navController.popBackStack() })
+                        "life" -> com.aichat.app.ui.life.LifePanelScreen(onBack = { navController.popBackStack() })
+                    }
+                }
                 composable("chat/{threadId}?messageId={messageId}") { entry ->
                     com.aichat.app.ui.chat.ChatScreen(
                         onBack = { navController.popBackStack() },
@@ -211,6 +219,9 @@ fun AiChatApp() {
                         onOpenAppearance = { navController.navigate("appearance") },
                         onOpenTopic = { threadId -> navController.navigate("chat/$threadId") },
                         onOpenFriendEdit = { friendId -> navController.navigate("friend_edit?id=$friendId") },
+                        onOpenRolePanel = { panel, friendId ->
+                            navController.navigate("panel/$panel/$friendId")
+                        },
                     )
                 }
                 composable("appearance") {

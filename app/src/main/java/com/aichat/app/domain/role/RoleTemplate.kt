@@ -48,7 +48,7 @@ object RoleTemplateRegistry {
             speakingStyle = "温柔自然，像朋友一样聊天，不评判、不催促",
             replyLength = "适中（3-6 句）",
             backgroundStory = "一个喜欢倾听、记得生活小事的陪伴型伙伴",
-            description = "日常陪伴、重要回忆、心情记录（心情/事件记录将在 v0.6.0 开放）。",
+            description = "日常陪伴、心情记录、重要回忆与本地问候提示。",
             capabilities = listOf(
                 CapabilityIds.CORE_CHAT,
                 CapabilityIds.CORE_MEMORY,
@@ -69,7 +69,7 @@ object RoleTemplateRegistry {
             speakingStyle = "清晰、有条理，多举例子，优先启发思考",
             replyLength = "详细（多段展开）",
             backgroundStory = "擅长拆解难点、出题和讲评的学科老师",
-            description = "知识讲解、随堂练习（选择题卡片）、学习进度（讲解与进度将在 v0.6.0 完善）。",
+            description = "知识讲解、随堂练习（单选/多选/简答卡片）与学习进度统计。",
             capabilities = listOf(
                 CapabilityIds.CORE_CHAT,
                 CapabilityIds.CORE_MEMORY,
@@ -90,7 +90,7 @@ object RoleTemplateRegistry {
             speakingStyle = "简洁、务实、有条理",
             replyLength = "适中（3-6 句）",
             backgroundStory = "擅长把模糊的想法整理成清晰计划的生活助理",
-            description = "待办、每日计划、提醒（本地待办与提醒将在 v0.6.0 开放）。",
+            description = "本地待办、每日计划与本地提醒。",
             capabilities = listOf(
                 CapabilityIds.CORE_CHAT,
                 CapabilityIds.CORE_MEMORY,

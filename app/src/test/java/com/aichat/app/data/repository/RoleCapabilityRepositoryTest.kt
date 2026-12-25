@@ -45,11 +45,37 @@ class RoleCapabilityRepositoryTest {
 
     @Test
     fun `save keeps always enabled and ignores unknown or planned ids`() = runTest {
-        repository.save("f1", setOf(CapabilityIds.STUDY_QUIZ, CapabilityIds.LIFE_TODO, "weird.id", CapabilityIds.COMPANION_MOOD_JOURNAL))
+        repository.save(
+            "f1",
+            setOf(CapabilityIds.STUDY_QUIZ, CapabilityIds.LIFE_TODO, "weird.id", CapabilityIds.COMPANION_MOOD_JOURNAL),
+        )
         val enabled = repository.enabledFor("f1")
-        assertEquals(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.STUDY_QUIZ), enabled)
-        // 规划中能力不会被写入启用行。
-        assertEquals(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.STUDY_QUIZ), dao.listByFriend("f1").filter { it.enabled }.map { it.capabilityId }.toSet())
+        assertEquals(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.STUDY_QUIZ, CapabilityIds.LIFE_TODO, CapabilityIds.COMPANION_MOOD_JOURNAL), enabled)
+        // 未知能力不会被写入启用行。
+        assertEquals(
+            setOf(CapabilityIds.CORE_CHAT, CapabilityIds.STUDY_QUIZ, CapabilityIds.LIFE_TODO, CapabilityIds.COMPANION_MOOD_JOURNAL),
+            dao.listByFriend("f1").filter { it.enabled }.map { it.capabilityId }.toSet(),
+        )
+    }
+
+    @Test
+    fun `config json is preserved when toggling capability and saving set`() = runTest {
+        repository.save("f1", setOf(CapabilityIds.STUDY_QUIZ, CapabilityIds.STUDY_EXPLAIN))
+        repository.saveConfig("f1", CapabilityIds.STUDY_EXPLAIN, """{"subject":"数学"}""")
+        repository.setEnabled("f1", CapabilityIds.STUDY_EXPLAIN, false)
+        // 关闭后配置保留，重新开启仍可用。
+        assertEquals("""{"subject":"数学"}""", repository.configJson("f1", CapabilityIds.STUDY_EXPLAIN))
+        repository.setEnabled("f1", CapabilityIds.STUDY_EXPLAIN, true)
+        assertEquals("""{"subject":"数学"}""", repository.configJson("f1", CapabilityIds.STUDY_EXPLAIN))
+        repository.save("f1", setOf(CapabilityIds.STUDY_QUIZ))
+        assertEquals("""{"subject":"数学"}""", repository.configJson("f1", CapabilityIds.STUDY_EXPLAIN))
+    }
+
+    @Test
+    fun `configsFor returns only configured capabilities`() = runTest {
+        repository.save("f1", setOf(CapabilityIds.STUDY_QUIZ))
+        repository.saveConfig("f1", CapabilityIds.STUDY_QUIZ, """{"quizCount":3}""")
+        assertEquals(mapOf(CapabilityIds.STUDY_QUIZ to """{"quizCount":3}"""), repository.configsFor("f1"))
     }
 
     @Test

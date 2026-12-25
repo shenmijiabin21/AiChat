@@ -68,6 +68,11 @@ class BackupRepository @Inject constructor(
     private val capabilityDao: com.aichat.app.data.local.FriendCapabilityDao = com.aichat.app.data.local.FriendCapabilityDaoStub,
     private val cardDao: com.aichat.app.data.local.MessageCardDao = com.aichat.app.data.local.MessageCardDaoStub,
     private val receiptDao: com.aichat.app.data.local.CardActionReceiptDao = com.aichat.app.data.local.CardActionReceiptDaoStub,
+    private val moodEntryDao: com.aichat.app.data.local.MoodEntryDao = com.aichat.app.data.local.RoleDataDaoStubs.moodEntryDao(),
+    private val importantEventDao: com.aichat.app.data.local.ImportantEventDao = com.aichat.app.data.local.RoleDataDaoStubs.importantEventDao(),
+    private val studyDao: com.aichat.app.data.local.StudyDao = com.aichat.app.data.local.RoleDataDaoStubs.studyDao(),
+    private val todoDao: com.aichat.app.data.local.TodoDao = com.aichat.app.data.local.RoleDataDaoStubs.todoDao(),
+    private val reminderDao: com.aichat.app.data.local.ReminderDao = com.aichat.app.data.local.RoleDataDaoStubs.reminderDao(),
 ) {
     private val json = Json {
         prettyPrint = true
@@ -267,6 +272,50 @@ class BackupRepository @Inject constructor(
                 createdAt = it.createdAt, updatedAt = it.updatedAt,
             )
         }
+        val moodEntries = moodEntryDao.listAll().map {
+            com.aichat.app.data.local.BackupMoodEntry(
+                id = it.id, ownerFriendId = it.ownerFriendId, mood = it.mood, note = it.note,
+                entryDate = it.entryDate, createdAt = it.createdAt, updatedAt = it.updatedAt,
+                sourceMessageId = it.sourceMessageId,
+            )
+        }
+        val importantEvents = importantEventDao.listAll().map {
+            com.aichat.app.data.local.BackupImportantEvent(
+                id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, detail = it.detail,
+                shareable = it.shareable, createdAt = it.createdAt, updatedAt = it.updatedAt,
+                sourceMessageId = it.sourceMessageId,
+            )
+        }
+        val studyTopics = studyDao.listAllTopics().map {
+            com.aichat.app.data.local.BackupStudyTopic(
+                id = it.id, ownerFriendId = it.ownerFriendId, subject = it.subject, title = it.title,
+                createdAt = it.createdAt, updatedAt = it.updatedAt,
+            )
+        }
+        val studyAttempts = studyDao.listAllAttempts().map {
+            com.aichat.app.data.local.BackupStudyAttempt(
+                id = it.id, ownerFriendId = it.ownerFriendId, topicId = it.topicId, topicTitle = it.topicTitle,
+                questionType = it.questionType, question = it.question, userAnswer = it.userAnswer,
+                correct = it.correct, correctAnswer = it.correctAnswer, explanation = it.explanation,
+                evaluationSource = it.evaluationSource, createdAt = it.createdAt, sourceMessageId = it.sourceMessageId,
+            )
+        }
+        val todoItems = todoDao.listAll().map {
+            com.aichat.app.data.local.BackupTodoItem(
+                id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, notes = it.notes,
+                status = it.status, priority = it.priority, dueAt = it.dueAt, createdAt = it.createdAt,
+                updatedAt = it.updatedAt, completedAt = it.completedAt, sourceMessageId = it.sourceMessageId,
+                reminderId = it.reminderId,
+            )
+        }
+        val reminders = reminderDao.listAll().map {
+            com.aichat.app.data.local.BackupReminder(
+                id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, note = it.note,
+                remindAt = it.remindAt, timeZone = it.timeZone, status = it.status,
+                scheduleState = it.scheduleState, createdAt = it.createdAt, updatedAt = it.updatedAt,
+                firedAt = it.firedAt, sourceMessageId = it.sourceMessageId,
+            )
+        }
         return BackupFile(
             exportedAt = System.currentTimeMillis(),
             friends = friends,
@@ -281,6 +330,12 @@ class BackupRepository @Inject constructor(
             attachments = attachments,
             friendCapabilities = friendCapabilities,
             messageCards = messageCards,
+            moodEntries = moodEntries,
+            importantEvents = importantEvents,
+            studyTopics = studyTopics,
+            studyAttempts = studyAttempts,
+            todoItems = todoItems,
+            reminders = reminders,
         )
     }
 
@@ -535,6 +590,86 @@ class BackupRepository @Inject constructor(
                 )
             }
 
+            // 角色业务数据（v6）：只还原数据库记录，不重新排程提醒、不重放动作、不触发模型请求。
+            val validMoods = file.moodEntries.filter { it.ownerFriendId in friendIds }
+            if (validMoods.isNotEmpty()) {
+                moodEntryDao.upsertAll(
+                    validMoods.map {
+                        com.aichat.app.data.local.MoodEntryEntity(
+                            id = it.id, ownerFriendId = it.ownerFriendId, mood = it.mood, note = it.note,
+                            entryDate = it.entryDate, createdAt = it.createdAt, updatedAt = it.updatedAt,
+                            sourceMessageId = it.sourceMessageId,
+                        )
+                    }
+                )
+            }
+            val validEvents = file.importantEvents.filter { it.ownerFriendId in friendIds }
+            if (validEvents.isNotEmpty()) {
+                importantEventDao.upsertAll(
+                    validEvents.map {
+                        com.aichat.app.data.local.ImportantEventEntity(
+                            id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, detail = it.detail,
+                            shareable = it.shareable, createdAt = it.createdAt, updatedAt = it.updatedAt,
+                            sourceMessageId = it.sourceMessageId,
+                        )
+                    }
+                )
+            }
+            val validTopics = file.studyTopics.filter { it.ownerFriendId in friendIds }
+            if (validTopics.isNotEmpty()) {
+                studyDao.upsertTopics(
+                    validTopics.map {
+                        com.aichat.app.data.local.StudyTopicEntity(
+                            id = it.id, ownerFriendId = it.ownerFriendId, subject = it.subject, title = it.title,
+                            createdAt = it.createdAt, updatedAt = it.updatedAt,
+                        )
+                    }
+                )
+            }
+            val validTopicIds = validTopics.map { it.id }.toSet()
+            val validAttempts = file.studyAttempts.filter { attempt ->
+                attempt.ownerFriendId in friendIds && (attempt.topicId == null || attempt.topicId in validTopicIds)
+            }
+            if (validAttempts.isNotEmpty()) {
+                studyDao.upsertAttempts(
+                    validAttempts.map {
+                        com.aichat.app.data.local.StudyAttemptEntity(
+                            id = it.id, ownerFriendId = it.ownerFriendId, topicId = it.topicId, topicTitle = it.topicTitle,
+                            questionType = it.questionType, question = it.question, userAnswer = it.userAnswer,
+                            correct = it.correct, correctAnswer = it.correctAnswer, explanation = it.explanation,
+                            evaluationSource = it.evaluationSource, createdAt = it.createdAt, sourceMessageId = it.sourceMessageId,
+                        )
+                    }
+                )
+            }
+            val validTodos = file.todoItems.filter { it.ownerFriendId in friendIds }
+            if (validTodos.isNotEmpty()) {
+                todoDao.upsertAll(
+                    validTodos.map {
+                        com.aichat.app.data.local.TodoItemEntity(
+                            id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, notes = it.notes,
+                            status = it.status, priority = it.priority.coerceIn(1, 3), dueAt = it.dueAt,
+                            createdAt = it.createdAt, updatedAt = it.updatedAt, completedAt = it.completedAt,
+                            sourceMessageId = it.sourceMessageId, reminderId = it.reminderId,
+                        )
+                    }
+                )
+            }
+            val validReminders = file.reminders.filter { it.ownerFriendId in friendIds }
+            if (validReminders.isNotEmpty()) {
+                // 恢复提醒只保存记录；状态保持原样，应用启动时 rescheduleAllPending 会对仍 SCHEDULED 且未来的提醒重新排程。
+                reminderDao.upsertAll(
+                    validReminders.map {
+                        com.aichat.app.data.local.ReminderEntity(
+                            id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, note = it.note,
+                            remindAt = it.remindAt, timeZone = it.timeZone, status = it.status,
+                            scheduleState = it.scheduleState, createdAt = it.createdAt, updatedAt = it.updatedAt,
+                            firedAt = it.firedAt, sourceMessageId = it.sourceMessageId,
+                        )
+                    }
+                )
+            }
+
             BackupStats(
                 friends = file.friends.size,
                 threads = file.threads.size,
@@ -545,6 +680,12 @@ class BackupRepository @Inject constructor(
                 attachments = attachmentCount,
                 cards = validCards.size,
                 capabilities = validCapabilities.size,
+                moods = validMoods.size,
+                events = validEvents.size,
+                studyTopics = validTopics.size,
+                studyAttempts = validAttempts.size,
+                todos = validTodos.size,
+                reminders = validReminders.size,
                 mediaFiles = mediaCount,
                 skippedStaleStreaming = skippedStale,
                 overwritten = overwritten,

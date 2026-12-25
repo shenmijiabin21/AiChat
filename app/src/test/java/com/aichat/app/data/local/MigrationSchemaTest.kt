@@ -182,4 +182,35 @@ class MigrationSchemaTest {
         assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
         assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
     }
+
+    @Test
+    fun `migration 9 to 10 creates role data tables with all columns`() {
+        val v10Tables = tables(schema(10))
+        val roleTables = listOf("mood_entries", "important_events", "study_topics", "study_attempts", "todo_items", "reminders")
+        val migration = migrationsSource().substringAfter("MIGRATION_9_10").substringBefore("val all")
+        roleTables.forEach { table ->
+            assertTrue("v10 should define $table table", v10Tables.containsKey(table))
+            assertTrue("CREATE TABLE IF NOT EXISTS `$table` missing", migration.contains("CREATE TABLE IF NOT EXISTS `$table`"))
+            v10Tables.getValue(table).columns.forEach { col ->
+                assertTrue("$table migration missing column `$col`", migration.contains("`$col`"))
+            }
+        }
+        listOf(
+            "index_mood_entries_ownerFriendId", "index_mood_entries_entryDate",
+            "index_important_events_ownerFriendId",
+            "index_study_topics_ownerFriendId", "index_study_attempts_ownerFriendId", "index_study_attempts_topicId",
+            "index_todo_items_ownerFriendId", "index_todo_items_status",
+            "index_reminders_ownerFriendId", "index_reminders_status",
+        ).forEach { index ->
+            assertTrue("missing index $index", migration.contains(index))
+        }
+    }
+
+    @Test
+    fun `migration 9 to 10 does not drop tables or delete data`() {
+        val migration = migrationsSource().substringAfter("MIGRATION_9_10").substringBefore("val all")
+        assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
+        assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
+        assertFalse(migration.contains("ALTER TABLE", ignoreCase = true))
+    }
 }

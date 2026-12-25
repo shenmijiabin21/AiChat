@@ -215,5 +215,62 @@ object Migrations {
         }
     }
 
-    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+    /**
+     * 10（v0.6.0 / P4）：角色专属业务数据表（心情日记、重要事件、学习主题/尝试、待办、提醒）。
+     * 只新增表，不改动既有好友/会话/消息/能力/卡片数据；能力关闭或升级不自动创建任何业务记录。
+     */
+    val MIGRATION_9_10 = object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `mood_entries` (`id` TEXT NOT NULL, `ownerFriendId` TEXT NOT NULL, " +
+                    "`mood` TEXT NOT NULL, `note` TEXT, `entryDate` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                    "`updatedAt` INTEGER NOT NULL, `sourceMessageId` TEXT, PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_mood_entries_ownerFriendId` ON `mood_entries` (`ownerFriendId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_mood_entries_entryDate` ON `mood_entries` (`entryDate`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `important_events` (`id` TEXT NOT NULL, `ownerFriendId` TEXT NOT NULL, " +
+                    "`title` TEXT NOT NULL, `detail` TEXT NOT NULL, `shareable` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                    "`updatedAt` INTEGER NOT NULL, `sourceMessageId` TEXT, PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_important_events_ownerFriendId` ON `important_events` (`ownerFriendId`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `study_topics` (`id` TEXT NOT NULL, `ownerFriendId` TEXT NOT NULL, " +
+                    "`subject` TEXT NOT NULL, `title` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_study_topics_ownerFriendId` ON `study_topics` (`ownerFriendId`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `study_attempts` (`id` TEXT NOT NULL, `ownerFriendId` TEXT NOT NULL, " +
+                    "`topicId` TEXT, `topicTitle` TEXT NOT NULL, `questionType` TEXT NOT NULL, `question` TEXT NOT NULL, " +
+                    "`userAnswer` TEXT NOT NULL, `correct` INTEGER, `correctAnswer` TEXT NOT NULL, `explanation` TEXT NOT NULL, " +
+                    "`evaluationSource` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `sourceMessageId` TEXT, PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_study_attempts_ownerFriendId` ON `study_attempts` (`ownerFriendId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_study_attempts_topicId` ON `study_attempts` (`topicId`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `todo_items` (`id` TEXT NOT NULL, `ownerFriendId` TEXT NOT NULL, " +
+                    "`title` TEXT NOT NULL, `notes` TEXT NOT NULL, `status` TEXT NOT NULL, `priority` INTEGER NOT NULL, " +
+                    "`dueAt` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `completedAt` INTEGER, " +
+                    "`sourceMessageId` TEXT, `reminderId` TEXT, PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_todo_items_ownerFriendId` ON `todo_items` (`ownerFriendId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_todo_items_status` ON `todo_items` (`status`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `reminders` (`id` TEXT NOT NULL, `ownerFriendId` TEXT NOT NULL, " +
+                    "`title` TEXT NOT NULL, `note` TEXT NOT NULL, `remindAt` INTEGER NOT NULL, `timeZone` TEXT NOT NULL, " +
+                    "`status` TEXT NOT NULL, `scheduleState` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                    "`updatedAt` INTEGER NOT NULL, `firedAt` INTEGER, `sourceMessageId` TEXT, PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_reminders_ownerFriendId` ON `reminders` (`ownerFriendId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_reminders_status` ON `reminders` (`status`)")
+        }
+    }
+
+    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
 }

@@ -22,6 +22,9 @@ class AiChatApplication : Application() {
     lateinit var chatRepository: ChatRepository
 
     @Inject
+    lateinit var lifeRepository: com.aichat.app.data.repository.LifeRepository
+
+    @Inject
     lateinit var settingsStore: SettingsStore
 
     @Inject
@@ -35,6 +38,8 @@ class AiChatApplication : Application() {
         super.onCreate()
         appScope.launch { friendRepository.seedBuiltinIfEmpty() }
         appScope.launch { chatRepository.recoverInterruptedStreaming() }
+        // 本地提醒：应用启动时重新排程（系统/时区变化后由 ReminderRescheduleReceiver 触发）。
+        appScope.launch { runCatching { lifeRepository.rescheduleAllPending() } }
         appScope.launch {
             settingsStore.settings.collectLatest { settings ->
                 cleartextGuard.setAllowCleartextLocal(settings.allowCleartextLocal)

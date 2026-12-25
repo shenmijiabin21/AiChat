@@ -106,6 +106,27 @@ object AppModule {
     fun provideCardActionReceiptDao(db: AiChatDatabase): com.aichat.app.data.local.CardActionReceiptDao = db.cardActionReceiptDao()
 
     @Provides
+    fun provideMoodEntryDao(db: AiChatDatabase): com.aichat.app.data.local.MoodEntryDao = db.moodEntryDao()
+
+    @Provides
+    fun provideImportantEventDao(db: AiChatDatabase): com.aichat.app.data.local.ImportantEventDao = db.importantEventDao()
+
+    @Provides
+    fun provideStudyDao(db: AiChatDatabase): com.aichat.app.data.local.StudyDao = db.studyDao()
+
+    @Provides
+    fun provideTodoDao(db: AiChatDatabase): com.aichat.app.data.local.TodoDao = db.todoDao()
+
+    @Provides
+    fun provideReminderDao(db: AiChatDatabase): com.aichat.app.data.local.ReminderDao = db.reminderDao()
+
+    @Provides
+    @Singleton
+    fun provideReminderScheduler(
+        scheduler: com.aichat.app.data.reminder.AndroidReminderScheduler,
+    ): com.aichat.app.domain.role.ReminderScheduler = scheduler
+
+    @Provides
     @Singleton
     fun provideOpenAiCompatApi(client: OpenAiCompatClient): OpenAiCompatApi = client
 
@@ -183,9 +204,15 @@ object AppModule {
         capabilityDao: com.aichat.app.data.local.FriendCapabilityDao,
         messageCardDao: com.aichat.app.data.local.MessageCardDao,
         cardActionReceiptDao: com.aichat.app.data.local.CardActionReceiptDao,
+        moodEntryDao: com.aichat.app.data.local.MoodEntryDao,
+        importantEventDao: com.aichat.app.data.local.ImportantEventDao,
+        studyDao: com.aichat.app.data.local.StudyDao,
+        todoDao: com.aichat.app.data.local.TodoDao,
+        reminderDao: com.aichat.app.data.local.ReminderDao,
     ): com.aichat.app.data.repository.FriendRepository =
         com.aichat.app.data.repository.FriendRepository(
             friendDao, threadDao, messageDao, memoryDao, avatarStore, groupMemberDao, tx, settingsStore,
             capabilityRepository, capabilityDao, messageCardDao, cardActionReceiptDao,
+            moodEntryDao, importantEventDao, studyDao, todoDao, reminderDao,
         )
 }

@@ -31,6 +31,11 @@ class FriendRepository @Inject constructor(
     private val capabilityDao: com.aichat.app.data.local.FriendCapabilityDao = com.aichat.app.data.local.FriendCapabilityDaoStub,
     private val messageCardDao: com.aichat.app.data.local.MessageCardDao = com.aichat.app.data.local.MessageCardDaoStub,
     private val cardActionReceiptDao: com.aichat.app.data.local.CardActionReceiptDao = com.aichat.app.data.local.CardActionReceiptDaoStub,
+    private val moodEntryDao: com.aichat.app.data.local.MoodEntryDao = com.aichat.app.data.local.RoleDataDaoStubs.moodEntryDao(),
+    private val importantEventDao: com.aichat.app.data.local.ImportantEventDao = com.aichat.app.data.local.RoleDataDaoStubs.importantEventDao(),
+    private val studyDao: com.aichat.app.data.local.StudyDao = com.aichat.app.data.local.RoleDataDaoStubs.studyDao(),
+    private val todoDao: com.aichat.app.data.local.TodoDao = com.aichat.app.data.local.RoleDataDaoStubs.todoDao(),
+    private val reminderDao: com.aichat.app.data.local.ReminderDao = com.aichat.app.data.local.RoleDataDaoStubs.reminderDao(),
 ) {
     val friends: Flow<List<Friend>> = friendDao.observeAll().map { list -> list.map { it.toDomain() } }
 
@@ -283,6 +288,13 @@ class FriendRepository @Inject constructor(
             }
             memoryDao.deleteByFriend(friend.id)
             capabilityDao.deleteByFriend(friend.id)
+            // 角色业务数据随角色本身一起删除（用户确认删除好友即确认清理其私密记录）。
+            moodEntryDao.deleteByFriend(friend.id)
+            importantEventDao.deleteByFriend(friend.id)
+            studyDao.deleteAttemptsByFriend(friend.id)
+            studyDao.deleteTopicsByFriend(friend.id)
+            todoDao.deleteByFriend(friend.id)
+            reminderDao.deleteByFriend(friend.id)
             // 从所有群聊中移除该好友，避免群里残留已删除的成员。
             groupMemberDao.deleteByFriend(friend.id)
             friendDao.delete(friend.id)

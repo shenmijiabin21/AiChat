@@ -12,7 +12,8 @@ import javax.inject.Singleton
  * 好友能力配置仓库：
  * - 没有配置记录的好友沿用旧版默认（聊天 + 长期记忆），升级不会自动开启新能力；
  * - 写入时补齐始终启用能力、过滤未知/规划中能力；
- * - 关闭能力只改开关，不删除任何业务数据。
+ * - 关闭能力只改开关，不删除任何业务数据，也保留该能力的 configJson（老师参数/问候提示）；
+ * - 各能力的 configJson 只保存非私密参数，不保存心情/学习/待办等业务记录。
  */
 @Singleton
 class RoleCapabilityRepository @Inject constructor(
@@ -33,24 +34,25 @@ class RoleCapabilityRepository @Inject constructor(
         save(friendId, enabledIds)
     }
 
-    /** 保存启用集合（未知/规划中能力忽略，始终启用能力自动补上）。 */
+    /** 保存启用集合（未知/规划中能力忽略，始终启用能力自动补上），保留已有 configJson。 */
     suspend fun save(friendId: String, enabledIds: Set<String>) {
         val now = System.currentTimeMillis()
+        val existing = dao.listByFriend(friendId).associateBy { it.capabilityId }
         val effective = RoleCapabilityPolicy.effective(enabledIds)
         val rows = effective.map { capabilityId ->
             FriendCapabilityEntity(
                 friendId = friendId,
                 capabilityId = capabilityId,
                 enabled = true,
-                configVersion = 1,
-                configJson = null,
+                configVersion = existing[capabilityId]?.configVersion ?: 1,
+                configJson = existing[capabilityId]?.configJson,
                 updatedAt = now,
             )
         }
         dao.upsertAll(rows)
-        // 关掉列表里不再启用的能力记录（保留行并置为禁用，不删业务数据）。
+        // 关掉列表里不再启用的能力记录（保留行与 configJson，不删业务数据）。
         val known = rows.map { it.capabilityId }.toSet()
-        dao.listByFriend(friendId)
+        existing.values
             .filter { it.capabilityId !in known && it.enabled }
             .forEach { dao.upsert(it.copy(enabled = false, updatedAt = now)) }
     }
@@ -60,6 +62,40 @@ class RoleCapabilityRepository @Inject constructor(
         if (enabled) current += capabilityId else current -= capabilityId
         save(friendId, current)
     }
+
+    /** 读取某能力的 configJson（不在启用/无配置返回 null）。 */
+    suspend fun configJson(friendId: String, capabilityId: String): String? =
+        dao.find(friendId, capabilityId)?.configJson
+
+    /**
+     * 写入某能力的 configJson；若该能力尚未启用，同时补充一条启用行（用户主动修改该能力设置）。
+     * configJson 为空串时清除。
+     */
+    suspend fun saveConfig(friendId: String, capabilityId: String, configJson: String?) {
+        val clean = configJson?.takeIf { it.isNotBlank() }
+        val existing = dao.find(friendId, capabilityId)
+        val now = System.currentTimeMillis()
+        if (existing == null) {
+            if (clean == null) return
+            val enabled = capabilityId in enabledFor(friendId)
+            dao.upsert(
+                FriendCapabilityEntity(
+                    friendId = friendId,
+                    capabilityId = capabilityId,
+                    enabled = enabled,
+                    configVersion = 1,
+                    configJson = clean,
+                    updatedAt = now,
+                )
+            )
+        } else {
+            dao.upsert(existing.copy(configJson = clean, updatedAt = now))
+        }
+    }
+
+    /** 读取全部 configJson（导出角色配置包用）。 */
+    suspend fun configsFor(friendId: String): Map<String, String> =
+        dao.listByFriend(friendId).mapNotNull { row -> row.configJson?.let { row.capabilityId to it } }.toMap()
 
     suspend fun deleteByFriend(friendId: String) = dao.deleteByFriend(friendId)
 

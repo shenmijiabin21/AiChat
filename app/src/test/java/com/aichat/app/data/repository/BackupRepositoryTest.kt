@@ -318,6 +318,85 @@ class BackupRepositoryTest {
         override suspend fun deleteByThread(threadId: String) { items.values.removeAll { it.threadId == threadId } }
     }
 
+    private class FakeMoodDao : com.aichat.app.data.local.MoodEntryDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.MoodEntryEntity>()
+        override fun observeByFriend(friendId: String): Flow<List<com.aichat.app.data.local.MoodEntryEntity>> = flowOf(items.values.filter { it.ownerFriendId == friendId })
+        override suspend fun listByFriend(friendId: String) = items.values.filter { it.ownerFriendId == friendId }
+        override suspend fun findById(id: String) = items[id]
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun upsert(entity: com.aichat.app.data.local.MoodEntryEntity) { items[entity.id] = entity }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.MoodEntryEntity>) { items.forEach { upsert(it) } }
+        override suspend fun update(entity: com.aichat.app.data.local.MoodEntryEntity) { items[entity.id] = entity }
+        override suspend fun delete(id: String) { items.remove(id) }
+        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
+    }
+
+    private class FakeEventDao : com.aichat.app.data.local.ImportantEventDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.ImportantEventEntity>()
+        override fun observeByFriend(friendId: String): Flow<List<com.aichat.app.data.local.ImportantEventEntity>> = flowOf(items.values.filter { it.ownerFriendId == friendId })
+        override suspend fun listByFriend(friendId: String) = items.values.filter { it.ownerFriendId == friendId }
+        override suspend fun listShareableByFriend(friendId: String) = items.values.filter { it.ownerFriendId == friendId && it.shareable }
+        override suspend fun findById(id: String) = items[id]
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun upsert(entity: com.aichat.app.data.local.ImportantEventEntity) { items[entity.id] = entity }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.ImportantEventEntity>) { items.forEach { upsert(it) } }
+        override suspend fun setShareable(id: String, shareable: Boolean, now: Long) { items[id]?.let { items[id] = it.copy(shareable = shareable, updatedAt = now) } }
+        override suspend fun delete(id: String) { items.remove(id) }
+        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
+    }
+
+    private class FakeStudyDao : com.aichat.app.data.local.StudyDao {
+        val topics = LinkedHashMap<String, com.aichat.app.data.local.StudyTopicEntity>()
+        val attempts = LinkedHashMap<String, com.aichat.app.data.local.StudyAttemptEntity>()
+        override fun observeTopics(friendId: String): Flow<List<com.aichat.app.data.local.StudyTopicEntity>> = flowOf(topics.values.filter { it.ownerFriendId == friendId })
+        override fun observeAttempts(friendId: String): Flow<List<com.aichat.app.data.local.StudyAttemptEntity>> = flowOf(attempts.values.filter { it.ownerFriendId == friendId })
+        override suspend fun listTopics(friendId: String) = topics.values.filter { it.ownerFriendId == friendId }
+        override suspend fun listAttempts(friendId: String) = attempts.values.filter { it.ownerFriendId == friendId }
+        override suspend fun listAttemptsByTopic(topicId: String) = attempts.values.filter { it.topicId == topicId }
+        override suspend fun findTopic(id: String) = topics[id]
+        override suspend fun findTopicByTitle(friendId: String, title: String) = topics.values.firstOrNull { it.ownerFriendId == friendId && it.title == title }
+        override suspend fun listAllTopics() = topics.values.toList()
+        override suspend fun listAllAttempts() = attempts.values.toList()
+        override suspend fun upsertTopic(entity: com.aichat.app.data.local.StudyTopicEntity) { topics[entity.id] = entity }
+        override suspend fun upsertTopics(items: List<com.aichat.app.data.local.StudyTopicEntity>) { items.forEach { upsertTopic(it) } }
+        override suspend fun upsertAttempt(entity: com.aichat.app.data.local.StudyAttemptEntity) { attempts[entity.id] = entity }
+        override suspend fun upsertAttempts(items: List<com.aichat.app.data.local.StudyAttemptEntity>) { items.forEach { upsertAttempt(it) } }
+        override suspend fun updateAttemptResult(id: String, correct: Boolean?, answer: String, source: String, explanation: String) {}
+        override suspend fun deleteAttemptsByTopic(topicId: String) { attempts.values.removeAll { it.topicId == topicId } }
+        override suspend fun deleteTopic(id: String) { topics.remove(id) }
+        override suspend fun deleteAttempt(id: String) { attempts.remove(id) }
+        override suspend fun deleteAttemptsByFriend(friendId: String) { attempts.values.removeAll { it.ownerFriendId == friendId } }
+        override suspend fun deleteTopicsByFriend(friendId: String) { topics.values.removeAll { it.ownerFriendId == friendId } }
+    }
+
+    private class FakeTodoDao : com.aichat.app.data.local.TodoDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.TodoItemEntity>()
+        override fun observeByFriend(friendId: String): Flow<List<com.aichat.app.data.local.TodoItemEntity>> = flowOf(items.values.filter { it.ownerFriendId == friendId })
+        override suspend fun listByFriend(friendId: String) = items.values.filter { it.ownerFriendId == friendId }
+        override suspend fun findById(id: String) = items[id]
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun upsert(entity: com.aichat.app.data.local.TodoItemEntity) { items[entity.id] = entity }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.TodoItemEntity>) { items.forEach { upsert(it) } }
+        override suspend fun setStatus(id: String, status: String, completedAt: Long?, now: Long) {}
+        override suspend fun delete(id: String) { items.remove(id) }
+        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
+    }
+
+    private class FakeReminderDao : com.aichat.app.data.local.ReminderDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.ReminderEntity>()
+        override fun observeByFriend(friendId: String): Flow<List<com.aichat.app.data.local.ReminderEntity>> = flowOf(items.values.filter { it.ownerFriendId == friendId })
+        override suspend fun listByFriend(friendId: String) = items.values.filter { it.ownerFriendId == friendId }
+        override suspend fun findById(id: String) = items[id]
+        override suspend fun listScheduled() = items.values.filter { it.status == "SCHEDULED" }
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun upsert(entity: com.aichat.app.data.local.ReminderEntity) { items[entity.id] = entity }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.ReminderEntity>) { items.forEach { upsert(it) } }
+        override suspend fun setStatus(id: String, status: String, scheduleState: String, now: Long) {}
+        override suspend fun markFired(id: String, firedAt: Long, now: Long) = 0
+        override suspend fun delete(id: String) { items.remove(id) }
+        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
+    }
+
     private fun newRepository(
         friends: FakeFriendDao = FakeFriendDao(),
         threads: FakeThreadDao = FakeThreadDao(),
@@ -330,6 +409,11 @@ class BackupRepositoryTest {
         attachments: FakeAttachmentDao = FakeAttachmentDao(),
         capabilities: FakeCapabilityDao = FakeCapabilityDao(),
         cards: FakeCardDao = FakeCardDao(),
+        moods: FakeMoodDao = FakeMoodDao(),
+        events: FakeEventDao = FakeEventDao(),
+        study: FakeStudyDao = FakeStudyDao(),
+        todos: FakeTodoDao = FakeTodoDao(),
+        reminders: FakeReminderDao = FakeReminderDao(),
         mediaStore: BackupMediaStore? = null,
         avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
         attachmentChecker: com.aichat.app.data.attachment.AttachmentFileChecker = com.aichat.app.data.attachment.AttachmentFileChecker { false },
@@ -338,6 +422,7 @@ class BackupRepositoryTest {
         mediaStore = mediaStore, avatarChecker = avatarChecker,
         attachmentDao = attachments, attachmentChecker = attachmentChecker,
         capabilityDao = capabilities, cardDao = cards,
+        moodEntryDao = moods, importantEventDao = events, studyDao = study, todoDao = todos, reminderDao = reminders,
     )
 
     private fun seed() {
@@ -738,12 +823,84 @@ class BackupRepositoryTest {
     }
 
     @Test
-    fun `schema version 5 export is accepted and older backups remain compatible`() = runTest {
+    fun `schema version 6 export is accepted and older backups remain compatible`() = runTest {
         seed()
         val json = repository.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 5"))
+        assertTrue(json.contains("\"schemaVersion\": 6"))
         val old = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"旧友"}]}"""
         val target = newRepository()
         assertTrue(target.importJson(old) is BackupResult.Success)
+    }
+
+    @Test
+    fun `role data round trips through backup without executing or rescheduling`() = runTest {
+        seed()
+        val sourceMoods = FakeMoodDao().apply {
+            items["mo1"] = com.aichat.app.data.local.MoodEntryEntity("mo1", "f1", "开心", "散步", 100, 200, 200)
+        }
+        val sourceEvents = FakeEventDao().apply {
+            items["ev1"] = com.aichat.app.data.local.ImportantEventEntity("ev1", "f1", "生日", "12月25日", true, 1, 1)
+        }
+        val sourceStudy = FakeStudyDao().apply {
+            topics["tp1"] = com.aichat.app.data.local.StudyTopicEntity("tp1", "f1", "数学", "分数", 1, 1)
+            attempts["at1"] = com.aichat.app.data.local.StudyAttemptEntity(
+                "at1", "f1", "tp1", "分数", "SINGLE", "1/2+1/2", "1", true, "1", "", "LOCAL", 2,
+            )
+        }
+        val sourceTodos = FakeTodoDao().apply {
+            items["td1"] = com.aichat.app.data.local.TodoItemEntity("td1", "f1", "整理资料", "", "ACTIVE", 1, null, 1, 1)
+        }
+        val sourceReminders = FakeReminderDao().apply {
+            items["rm1"] = com.aichat.app.data.local.ReminderEntity(
+                "rm1", "f1", "喝水", "", System.currentTimeMillis() + 3_600_000, "Asia/Shanghai",
+                "SCHEDULED", "SCHEDULED", 1, 1,
+            )
+        }
+        val source = newRepository(
+            friends = friends, threads = threads, messages = messages, providers = providers,
+            memories = memories, groups = groups, modelConfigs = modelConfigs,
+            moods = sourceMoods, events = sourceEvents, study = sourceStudy, todos = sourceTodos, reminders = sourceReminders,
+        )
+        val json = source.exportJson()
+        assertTrue(json.contains("心情") || json.contains("moodEntries"))
+
+        val targetMoods = FakeMoodDao()
+        val targetEvents = FakeEventDao()
+        val targetStudy = FakeStudyDao()
+        val targetTodos = FakeTodoDao()
+        val targetReminders = FakeReminderDao()
+        val target = newRepository(
+            moods = targetMoods, events = targetEvents, study = targetStudy, todos = targetTodos, reminders = targetReminders,
+        )
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        val stats = (result as BackupResult.Success).stats
+        assertEquals(1, stats.moods)
+        assertEquals(1, stats.events)
+        assertEquals(1, stats.studyTopics)
+        assertEquals(1, stats.studyAttempts)
+        assertEquals(1, stats.todos)
+        assertEquals(1, stats.reminders)
+        assertEquals("开心", targetMoods.items.getValue("mo1").mood)
+        assertTrue(targetEvents.items.getValue("ev1").shareable)
+        assertEquals(true, targetStudy.attempts.getValue("at1").correct)
+        assertEquals("SCHEDULED", targetReminders.items.getValue("rm1").status)
+    }
+
+    @Test
+    fun `orphan role records are skipped with warning`() = runTest {
+        val json = """{"schemaVersion":6,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"moodEntries":[{"id":"mo1","ownerFriendId":"missing","mood":"开心"},{"id":"mo2","ownerFriendId":"f1","mood":"平静"}],""" +
+            """"todoItems":[{"id":"t1","ownerFriendId":"missing","title":"x"}]}"""
+        val targetMoods = FakeMoodDao()
+        val targetTodos = FakeTodoDao()
+        val target = newRepository(moods = targetMoods, todos = targetTodos)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        val stats = (result as BackupResult.Success).stats
+        assertEquals(1, stats.moods)
+        assertTrue(targetMoods.items.containsKey("mo2"))
+        assertTrue(targetTodos.items.isEmpty())
+        assertTrue(stats.warnings.any { it.contains("角色记录") })
     }
 }

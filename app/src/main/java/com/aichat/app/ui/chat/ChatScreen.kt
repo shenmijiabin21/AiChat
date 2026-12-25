@@ -46,7 +46,10 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -120,6 +123,8 @@ fun ChatScreen(
     onOpenAppearance: () -> Unit = {},
     onOpenTopic: (String) -> Unit = {},
     onOpenFriendEdit: (String) -> Unit = {},
+    /** 打开角色记录面板：companion（陪伴记录）/ study（学习记录）/ life（生活计划）。 */
+    onOpenRolePanel: (panel: String, friendId: String) -> Unit = { _, _ -> },
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -289,6 +294,9 @@ fun ChatScreen(
                 onThreadTheme = { showThreadTheme = true },
                 onToggleHistoryImages = { viewModel.setIncludeHistoryImages(it) },
                 onOpenBudget = { showBudgetDialog = true },
+                onOpenRolePanel = { panel ->
+                    state.friend?.id?.let { friendId -> onOpenRolePanel(panel, friendId) }
+                },
             )
 
             if (state.invalidThread) {
@@ -423,11 +431,25 @@ fun ChatScreen(
                                     .padding(start = if (message.isUser) 0.dp else 42.dp, top = 4.dp),
                                 horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start,
                             ) {
+                                val cardActions = remember(viewModel) {
+                                    MessageCardActions(
+                                        onSubmitQuiz = viewModel::submitQuizChoice,
+                                        onSubmitQuizMulti = viewModel::submitQuizMulti,
+                                        onSubmitShort = viewModel::submitShortAnswer,
+                                        onCorrectShort = viewModel::correctShortAnswer,
+                                        onEvaluateShortAi = viewModel::evaluateShortAnswerWithAi,
+                                        onConfirmMood = viewModel::confirmMood,
+                                        onConfirmEvent = viewModel::confirmEvent,
+                                        onConfirmTodo = viewModel::confirmTodo,
+                                        onConfirmReminder = viewModel::confirmReminder,
+                                        onDismissProposal = viewModel::dismissProposal,
+                                    )
+                                }
                                 message.cards.forEach { card ->
                                     MessageCardView(
                                         card = card,
                                         gate = viewModel.cardGate(card),
-                                        onSubmitQuiz = viewModel::submitQuizChoice,
+                                        actions = cardActions,
                                     )
                                 }
                             }
@@ -529,7 +551,11 @@ fun ChatScreen(
             val quickActions = if (state.isGroup) emptyList() else {
                 com.aichat.app.domain.role.RoleQuickActions.forEnabled(state.enabledCapabilities)
             }
-            if (quickActions.isNotEmpty() && !state.isGenerating) {
+            val canUseGreeting = !state.isGroup && com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(
+                state.enabledCapabilities, com.aichat.app.domain.role.CapabilityIds.COMPANION_GREETING,
+            )
+            val greetingSuggestions = if (canUseGreeting) state.greetingPrompts else emptyList()
+            if ((quickActions.isNotEmpty() || greetingSuggestions.isNotEmpty()) && !state.isGenerating) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -545,6 +571,18 @@ fun ChatScreen(
                             modifier = Modifier
                                 .glass(RoundedCornerShape(16.dp), elevation = 0.dp)
                                 .clickable { viewModel.applyQuickPrompt(action.prompt) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                    // 用户设置的问候提示：只填入输入框（替换当前草稿），不自动发送。
+                    greetingSuggestions.forEach { prompt ->
+                        Text(
+                            text = "👋 ${prompt.take(12)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = glass.textPrimary,
+                            modifier = Modifier
+                                .glass(RoundedCornerShape(16.dp), elevation = 0.dp)
+                                .clickable { viewModel.applyGreetingPrompt(prompt) }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
@@ -916,6 +954,7 @@ private fun ChatTopBar(
     onThreadTheme: () -> Unit = {},
     onToggleHistoryImages: (Boolean) -> Unit = {},
     onOpenBudget: () -> Unit = {},
+    onOpenRolePanel: (String) -> Unit = {},
 ) {
     val glass = LocalGlassStyle.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -984,6 +1023,46 @@ private fun ChatTopBar(
                 containerColor = glass.surfaceBottom,
             ) {
                 if (!state.isGroup) {
+                    // 角色记录面板入口：仅当好友启用了对应能力时显示。
+                    val caps = state.enabledCapabilities
+                    if (com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.COMPANION_MOOD_JOURNAL) ||
+                        com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.COMPANION_IMPORTANT_EVENTS) ||
+                        com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.COMPANION_GREETING)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("陪伴记录") },
+                            leadingIcon = { Icon(Icons.Filled.Favorite, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onOpenRolePanel("companion")
+                            },
+                        )
+                    }
+                    if (com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.STUDY_QUIZ) ||
+                        com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.STUDY_PROGRESS)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("学习记录") },
+                            leadingIcon = { Icon(Icons.Filled.School, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onOpenRolePanel("study")
+                            },
+                        )
+                    }
+                    if (com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.LIFE_TODO) ||
+                        com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.LIFE_REMINDER) ||
+                        com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.LIFE_PLAN)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("生活计划") },
+                            leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onOpenRolePanel("life")
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(if (state.thread?.isTopic == true) "返回好友主私聊" else "独立话题") },
                         leadingIcon = { Icon(Icons.Filled.ChatBubbleOutline, contentDescription = null) },

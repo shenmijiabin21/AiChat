@@ -25,11 +25,11 @@ class RoleCapabilityTest {
     }
 
     @Test
-    fun `planned capability titles are reported separately from available ones`() {
+    fun `first batch templates no longer contain planned capabilities`() {
         val tutor = RoleTemplateRegistry.find("tutor")!!
-        val planned = RoleTemplateRegistry.plannedTitles(tutor)
-        assertTrue(planned.contains("知识讲解"))
-        assertFalse(planned.contains("随堂练习"))
+        assertTrue(RoleTemplateRegistry.plannedTitles(tutor).isEmpty())
+        val companion = RoleTemplateRegistry.find("companion")!!
+        assertTrue(RoleTemplateRegistry.plannedTitles(companion).isEmpty())
     }
 
     @Test
@@ -43,16 +43,15 @@ class RoleCapabilityTest {
     }
 
     @Test
-    fun `effective set always includes always enabled and drops unknown or planned ids`() {
+    fun `effective set always includes always enabled and drops unknown ids`() {
         val effective = RoleCapabilityPolicy.effective(
             setOf(CapabilityIds.STUDY_QUIZ, CapabilityIds.LIFE_TODO, "unknown.x", "companion.mood_journal")
         )
         assertTrue(effective.contains(CapabilityIds.CORE_CHAT))
         assertTrue(effective.contains(CapabilityIds.STUDY_QUIZ))
+        assertTrue(effective.contains(CapabilityIds.LIFE_TODO))
+        assertTrue(effective.contains(CapabilityIds.COMPANION_MOOD_JOURNAL))
         assertFalse(effective.contains("unknown.x"))
-        // 规划中能力即使被写入启用状态也视为未启用，不会触发任何调用。
-        assertFalse(effective.contains(CapabilityIds.LIFE_TODO))
-        assertFalse(RoleCapabilityPolicy.canUse(effective, CapabilityIds.LIFE_TODO))
     }
 
     @Test
@@ -68,14 +67,31 @@ class RoleCapabilityTest {
     }
 
     @Test
-    fun `template defaults only include available capabilities`() {
+    fun `planned capabilities are rejected by policy`() {
+        val fakePlanned = CapabilitySpec(
+            id = "future.thing",
+            title = "未来能力",
+            description = "",
+            category = CapabilityCategory.CORE,
+            status = CapabilityStatus.PLANNED,
+        )
+        assertEquals(CapabilityStatus.PLANNED, fakePlanned.status)
+        assertFalse(RoleCapabilityPolicy.canUse(setOf("future.thing"), "future.thing"))
+    }
+
+    @Test
+    fun `template defaults include available template capabilities`() {
         val tutorDefaults = RoleCapabilityRegistry.defaultEnabledForTemplate("tutor")
         assertTrue(tutorDefaults.contains(CapabilityIds.STUDY_QUIZ))
+        assertTrue(tutorDefaults.contains(CapabilityIds.STUDY_EXPLAIN))
+        assertTrue(tutorDefaults.contains(CapabilityIds.STUDY_PROGRESS))
         assertTrue(tutorDefaults.contains(CapabilityIds.CORE_CHAT))
-        assertFalse(tutorDefaults.contains(CapabilityIds.STUDY_EXPLAIN))
-        // 贴心朋友：首批能力都规划中，只有基础聊天 + 记忆默认启用，不会开启规划能力。
         val companionDefaults = RoleCapabilityRegistry.defaultEnabledForTemplate("companion")
-        assertEquals(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.CORE_MEMORY), companionDefaults)
+        assertTrue(companionDefaults.contains(CapabilityIds.COMPANION_MOOD_JOURNAL))
+        assertTrue(companionDefaults.contains(CapabilityIds.COMPANION_IMPORTANT_EVENTS))
+        assertTrue(companionDefaults.contains(CapabilityIds.COMPANION_GREETING))
+        // 通用助手仍只有聊天 + 记忆。
+        assertEquals(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.CORE_MEMORY), RoleCapabilityRegistry.defaultEnabledForTemplate("general"))
     }
 
     @Test
@@ -84,28 +100,43 @@ class RoleCapabilityTest {
         assertFalse(none.contains(CardProtocol.TYPE_QUIZ_CHOICE))
         val withQuiz = RoleCapabilityPolicy.allowedCardTypes(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.STUDY_QUIZ))
         assertTrue(withQuiz.contains(CardProtocol.TYPE_QUIZ_CHOICE))
+        assertTrue(withQuiz.contains(CardProtocol.TYPE_QUIZ_MULTI_CHOICE))
+        assertTrue(withQuiz.contains(CardProtocol.TYPE_QUIZ_SHORT_ANSWER))
         val spec = RoleCapabilityRegistry.specForCardType(CardProtocol.TYPE_QUIZ_CHOICE)
         assertEquals(CapabilityIds.STUDY_QUIZ, spec?.id)
+        assertEquals(CapabilityIds.COMPANION_MOOD_JOURNAL, RoleCapabilityRegistry.specForCardType(CardProtocol.TYPE_MOOD_CHECKIN)?.id)
+        assertEquals(CapabilityIds.COMPANION_IMPORTANT_EVENTS, RoleCapabilityRegistry.specForCardType(CardProtocol.TYPE_EVENT_NOTE)?.id)
+        assertEquals(CapabilityIds.LIFE_TODO, RoleCapabilityRegistry.specForCardType(CardProtocol.TYPE_TODO_PROPOSAL)?.id)
+        assertEquals(CapabilityIds.LIFE_REMINDER, RoleCapabilityRegistry.specForCardType(CardProtocol.TYPE_REMINDER_PROPOSAL)?.id)
         assertNull(RoleCapabilityRegistry.specForCardType("unknown_type"))
     }
 
     @Test
-    fun `capability prompt only mentions enabled quiz capability`() {
+    fun `capability prompt only mentions enabled capabilities`() {
         val legacyPrompt = CapabilityPrompt.build(RoleCapabilityPolicy.legacyEnabled())
         assertFalse(legacyPrompt.contains("quiz_choice"))
+        assertFalse(legacyPrompt.contains("mood_checkin"))
         val quizPrompt = CapabilityPrompt.build(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.STUDY_QUIZ))
         assertTrue(quizPrompt.contains("quiz_choice"))
+        assertTrue(quizPrompt.contains("quiz_multi_choice"))
+        assertTrue(quizPrompt.contains("quiz_short_answer"))
         assertTrue(quizPrompt.contains(CardProtocol.FENCE_LABEL))
-        // 规划中的能力不会生成任何提示文本。
-        val plannedOnly = CapabilityPrompt.build(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.LIFE_TODO))
-        assertTrue(plannedOnly.isBlank())
+        val companionPrompt = CapabilityPrompt.build(setOf(CapabilityIds.COMPANION_MOOD_JOURNAL, CapabilityIds.COMPANION_IMPORTANT_EVENTS))
+        assertTrue(companionPrompt.contains("mood_checkin"))
+        assertTrue(companionPrompt.contains("event_note"))
+        val lifePrompt = CapabilityPrompt.build(setOf(CapabilityIds.LIFE_TODO, CapabilityIds.LIFE_REMINDER))
+        assertTrue(lifePrompt.contains("todo_proposal"))
+        assertTrue(lifePrompt.contains("reminder_proposal"))
+        assertFalse(lifePrompt.contains("quiz_choice"))
     }
 
     @Test
-    fun `quick actions only list implemented enabled capabilities`() {
+    fun `quick actions only list enabled capabilities`() {
         assertTrue(RoleQuickActions.forEnabled(RoleCapabilityPolicy.legacyEnabled()).isEmpty())
         val actions = RoleQuickActions.forEnabled(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.STUDY_QUIZ))
         assertEquals(listOf(CapabilityIds.STUDY_QUIZ), actions.map { it.capabilityId })
-        assertTrue(RoleQuickActions.forEnabled(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.LIFE_TODO)).isEmpty())
+        val life = RoleQuickActions.forEnabled(setOf(CapabilityIds.LIFE_TODO, CapabilityIds.LIFE_REMINDER))
+        assertTrue(life.any { it.capabilityId == CapabilityIds.LIFE_TODO })
+        assertTrue(life.any { it.capabilityId == CapabilityIds.LIFE_REMINDER })
     }
 }

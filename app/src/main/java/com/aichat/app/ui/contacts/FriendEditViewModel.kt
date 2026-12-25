@@ -10,9 +10,11 @@ import com.aichat.app.data.repository.FriendRepository
 import com.aichat.app.data.repository.ProviderRepository
 import com.aichat.app.data.repository.RoleCapabilityRepository
 import com.aichat.app.domain.model.ProviderConfig
+import com.aichat.app.domain.model.TutorConfig
 import com.aichat.app.domain.role.CapabilityIds
 import com.aichat.app.domain.role.RoleCapabilityPolicy
 import com.aichat.app.domain.role.RoleCapabilityRegistry
+import com.aichat.app.domain.role.RoleConfigCodec
 import com.aichat.app.domain.role.RoleTemplate
 import com.aichat.app.domain.role.RoleTemplateRegistry
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -51,6 +53,16 @@ data class FriendEditUiState(
     val templateId: String? = null,
     /** 当前勾选启用的能力 ID（只含已实现能力；始终启用能力不在其中）。 */
     val enabledCapabilities: Set<String> = emptySet(),
+    /** 辅导老师教学配置（保存在 study.explain 的 configJson）。 */
+    val tutorSubject: String = "",
+    val tutorDifficulty: String = TutorConfig.DIFFICULTY_OPTIONS[1],
+    val tutorHeuristic: Boolean = true,
+    val tutorQuizCount: Int = 3,
+    val tutorPreferQuestions: Boolean = true,
+    val tutorLanguage: String = "",
+    /** 贴心朋友问候提示（保存在 companion.greeting 的 configJson）。 */
+    val greetingPromptInput: String = "",
+    val greetingPrompts: List<String> = emptyList(),
     val providers: List<ProviderConfig> = emptyList(),
     val isImportingAvatar: Boolean = false,
     val errorMessage: String? = null,
@@ -109,6 +121,11 @@ class FriendEditViewModel @Inject constructor(
                 val enabled = capabilityRepository.enabledFor(friendId)
                     .filterNot { it in RoleCapabilityRegistry.alwaysEnabledIds() }
                     .toSet()
+                val tutor = RoleConfigCodec.decodeTutor(capabilityRepository.configJson(friendId, CapabilityIds.STUDY_EXPLAIN))
+                    ?: TutorConfig()
+                val greetingPrompts = RoleConfigCodec.decodeGreeting(
+                    capabilityRepository.configJson(friendId, CapabilityIds.COMPANION_GREETING)
+                ).prompts
                 _state.update {
                     it.copy(
                         name = friend.name,
@@ -132,6 +149,13 @@ class FriendEditViewModel @Inject constructor(
                         autoRead = friend.autoRead,
                         templateId = friend.templateId,
                         enabledCapabilities = enabled,
+                        tutorSubject = tutor.subject,
+                        tutorDifficulty = tutor.difficulty,
+                        tutorHeuristic = tutor.heuristic,
+                        tutorQuizCount = tutor.quizCount,
+                        tutorPreferQuestions = tutor.preferQuestionsOverAnswers,
+                        tutorLanguage = tutor.language,
+                        greetingPrompts = greetingPrompts,
                     )
                 }
             }
@@ -197,6 +221,32 @@ class FriendEditViewModel @Inject constructor(
         }
     }
 
+    // ---- 角色参数（辅导老师教学设置、贴心朋友问候提示） ----
+
+    fun onTutorSubjectChange(v: String) = _state.update { it.copy(tutorSubject = v) }
+    fun onTutorDifficultyChange(v: String) = _state.update { it.copy(tutorDifficulty = v) }
+    fun onTutorHeuristicChange(v: Boolean) = _state.update { it.copy(tutorHeuristic = v) }
+    fun onTutorQuizCountChange(v: Int) = _state.update { it.copy(tutorQuizCount = v.coerceIn(TutorConfig.MIN_QUIZ_COUNT, TutorConfig.MAX_QUIZ_COUNT)) }
+    fun onTutorPreferQuestionsChange(v: Boolean) = _state.update { it.copy(tutorPreferQuestions = v) }
+    fun onTutorLanguageChange(v: String) = _state.update { it.copy(tutorLanguage = v) }
+
+    fun onGreetingPromptInputChange(v: String) = _state.update { it.copy(greetingPromptInput = v) }
+
+    fun addGreetingPrompt() {
+        val text = _state.value.greetingPromptInput.trim().take(RoleConfigCodec.MAX_GREETING_CHARS)
+        if (text.isEmpty()) return
+        _state.update { s ->
+            s.copy(
+                greetingPromptInput = "",
+                greetingPrompts = (s.greetingPrompts + text).distinct().take(RoleConfigCodec.MAX_GREETING_PROMPTS),
+            )
+        }
+    }
+
+    fun removeGreetingPrompt(text: String) = _state.update { s ->
+        s.copy(greetingPrompts = s.greetingPrompts.filterNot { it == text })
+    }
+
     /** 从相册选图后调用：解码压缩并保存到私有目录。 */
     fun onImagePicked(uri: Uri) {
         viewModelScope.launch {
@@ -248,6 +298,28 @@ class FriendEditViewModel @Inject constructor(
                 ).also { saved ->
                     // 能力配置随保存写入（新建时补上始终启用能力；编辑时保留当前开关）。
                     capabilityRepository.save(saved.id, RoleCapabilityPolicy.effective(s.enabledCapabilities))
+                    // 老师配置与问候提示保存在对应能力的 configJson（不在私密记录里）。
+                    capabilityRepository.saveConfig(
+                        saved.id,
+                        CapabilityIds.STUDY_EXPLAIN,
+                        RoleConfigCodec.encodeTutor(
+                            TutorConfig.normalize(
+                                TutorConfig(
+                                    subject = s.tutorSubject,
+                                    difficulty = s.tutorDifficulty,
+                                    heuristic = s.tutorHeuristic,
+                                    quizCount = s.tutorQuizCount,
+                                    preferQuestionsOverAnswers = s.tutorPreferQuestions,
+                                    language = s.tutorLanguage,
+                                )
+                            )
+                        ),
+                    )
+                    capabilityRepository.saveConfig(
+                        saved.id,
+                        CapabilityIds.COMPANION_GREETING,
+                        RoleConfigCodec.encodeGreeting(com.aichat.app.domain.model.GreetingPrompts(s.greetingPrompts)),
+                    )
                 }
             }.onSuccess {
                 // 旧图片头像已不再被引用时删除，避免残留文件。

@@ -4,14 +4,14 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | v0.8（v0.5.0 角色能力与互动卡片基础实现记录） |
+| 文档版本 | v0.9（v0.6.0 P4 首批角色业务闭环实现记录） |
 | 更新日期 | 2026-12-25 |
 | 工程位置 | `D:\project\AiChat` |
 | 产品定位 | 个人自用，不运营、不上架应用商店 |
 | 客户端 | Android 原生 / Kotlin / Jetpack Compose |
-| 审查基线 | Git `main`，HEAD `1823577`；v0.5.0 改动在工作区（未提交） |
-| 当前应用版本 | `0.5.0`（versionCode=5；P3-01/P3-02 基础已实现，P0～P2 待继续真机验收） |
-| 下一阶段 | v0.6.0 贴心朋友、辅导老师、生活管家真实业务闭环（P4） |
+| 审查基线 | Git `main`，基于 d0cd97b；v0.6.0 改动在工作区（未提交） |
+| 当前应用版本 | `0.6.0`（versionCode=6；P4 三种代表性角色闭环已实现，真机待验收） |
+| 下一阶段 | P5 后续角色与通用能力（需求驱动）；先真机验收 v0.6.0 |
 
 > v0.2.0 实现记录（2026-12-25）：P0-01 应用级 `ChatGenerationManager`、消息 `requestId`/终态单次写入、`STREAMING` 检查点、进程恢复 `INTERRUPTED`；P0-02 预览/未读统一事务与 `PreviewPolicy`；P0-03 动态预算、游标后历史、增量摘要与群聊专用摘要模型、记忆召回、删除三项选择；P0-04 Room v6 迁移与 schema 导出、事务化导入、ZIP 媒体备份/恢复、备份校验；P0-05 主机级明文策略、`ModelConfig` 能力表与渠道配置 UI、MockWebServer 边界用例。单元测试 128 项通过。
 >
@@ -20,6 +20,10 @@
 > v0.4.0 实现记录（2026-12-25）：P2-01 图片消息：`AttachmentEntity`/`AttachmentDao` 表（Room v8），`AttachmentStore` 选图后按 EXIF 旋转、最长边 1280px 重新压缩去 EXIF 存私有目录，`MessageContentType`（TEXT/IMAGE/MIXED）与 `Message.attachments`；`MessageContentCodec` 请求时才编码 base64，历史图片默认不重复上传（可按会话开启 `includeHistoryImages`），`ModelConfig.visionGate` 在发送前门控（未知/不支持时不发送并允许回退）；聊天页选图/预览/移除/大图查看、图片占位；备份 schema v4 与 ZIP 附件媒体恢复。P2-02 语音：`SystemSttProvider`（系统 SpeechRecognizer，仅点击麦克风时申请录音权限，失败回退键盘）、`SystemTtsProvider`（系统 TextToSpeech，按语言/音色/语速朗读、可停止）、`SpeechTextSanitizer` 去除 Markdown 后朗读、好友编辑页角色专属声音配置与自动朗读、消息气泡朗读/停止。P2-03 群聊增强：`GroupReplyOrchestrator.planRound` 稳定 id 绑定 @（同名都命中、无效 @ 不触发全员调用）、每群 `maxReplyPerRound` 模型调用预算、`GroupRoundTracker` 跳过/单独重试失败成员、各模型用量汇总（缺失标未知）、`GroupPromptBuilder` 附带当前轮用户图片。Room v7→v8 迁移与 schema；版本升至 0.4.0（versionCode=4）。单元测试 203 项通过。
 >
 > v0.5.0 实现记录（2026-12-25）：P3-01 角色能力基础：`domain/role/` 静态注册 `CapabilitySpec`/`RoleCapabilityRegistry`/`RoleCapabilityPolicy`/`RoleTemplateRegistry`/`CapabilityPrompt`/`RoleQuickActions`；能力 ID 首批 `core.chat`、`core.memory`、`companion.*`、`study.*`、`life.*`，其中 `study.quiz` 为已实现能力，其余业务能力标 `PLANNED`（不显示入口、不写入启用状态、不生成提示）；角色模板通用助手/贴心朋友/辅导老师/生活管家只在新建时应用，既有好友默认仍为聊天+长期记忆；`FriendCapabilityEntity`（`friendId + capabilityId` 联合主键，Room v9）与 `RoleCapabilityRepository`（关闭能力置禁用保留行与业务数据，始终启用能力不可关闭）；`friends.templateId` 仅记录来源；好友编辑页可新建时选模板、任意组合已实现能力并展示规划中能力，配置导出 `schemaVersion=2` 含 `templateId` 与 `capabilities` 不含私密业务数据；Prompt 仅对启用且相关能力追加说明，关闭长期记忆后不注入记忆（私聊与群聊按成员分别判断）。P3-02 互动卡片基础：`domain/card/` 定义版本化窄协议（`schemaVersion=1`、类型白名单 `quiz_choice`、`MAX_PAYLOAD_CHARS=8192` 等）、`CardParser` 仅识别 ```aichat-card 代码块并在非法/未闭合/超限/未启用类型时移除代码块并降级为文本，`CardValidator` 校验字段长度/选项 2～6/答案键范围并只保留白名单字段重新序列化；`MessageCardEntity`/`CardActionReceiptEntity`（Room v9）随 messageId（含版本分支）持久化，`MessageCardRepository` 在回复 COMPLETE 终态（`ChatRepository.settleReply`）解析落库并清理正文，流式阶段隐藏卡片代码块且不朗读；本地判分 `QuizGrader` 记录用户选择/对错/正确答案/时间，`submitQuizChoice` 事务内回执+`settleIfPending` 原子迁移保证幂等，重复点击/新 actionId/旧版本消息/能力已关闭/来源消息删除或未完成均不重复写入或只读；聊天页 `MessageCardView` 原生玻璃卡片渲染选项与解析，能力快捷入口 `RoleQuickActions` 只填入提示不自动发送；备份 schema v5 含 `friendCapabilities`、`messageCards` 及 `templateId`，导入只还原状态不重放动作，校验孤儿与大小限制。Room v8→v9 迁移（只新增表与 `friends.templateId`）与 schema；版本升至 0.5.0（versionCode=5）。单元测试 255 项通过（含新增角色能力/卡片解析/仓库幂等/备份/迁移测试）。
+>
+> v0.6.0 实现记录（2026-12-25）：P4 首批角色闭环（v0.5.0 的 `companion.*`、`study.explain`、`study.progress`、`life.*` 已从 `PLANNED` 转为 `AVAILABLE`，新增卡片类型 `mood_checkin`、`event_note`、`quiz_multi_choice`、`quiz_short_answer`、`todo_proposal`、`reminder_proposal`）。贴心朋友：Room v10 新增 `mood_entries`/`important_events`/`study_topics`/`study_attempts`/`todo_items`/`reminders` 表（`MIGRATION_9_10` 只新增表）；`CompanionRepository` 记录用户确认的心情、保存重要事件并默认 `shareable=false`（只有用户逐条开启且能力启用才通过 `RoleContextBuilder` 进入上下文）、`companion.greeting` 的 configJson 保存本地问候提示（只填输入框，不自动发送不调用模型）；聊天页心情/事件卡片、快捷入口、问候提示 chip；`CompanionPanelScreen` 按日期查看/删除心情、事件分享开关、问候提示管理。辅导老师：`study.explain` configJson 保存科目/难度/讲解方式/题量/语言并注入上下文；`StudyRepository` 按好友隔离主题与答题尝试（不覆盖错误答案），`StudyStats` 透明规则统计次数与正确率、标出薄弱点而不生成能力等级/考试分数；单/多选本地判分（多选完全匹配），简答题先记录未判定、用户可手动判对错（`MANUAL`）或点击「AI 评估」（模型返回被解析为 `AI` 来源，失败不改判定并提示）；`StudyPanelScreen` 进度/薄弱点/练习记录与删除。生活管家：`LifeRepository` + `LifePanelScreen` 本地待办（创建/勾选/归档/删除、今日视图）与提醒（必须用户确认未来时间、本地时区解析、`AlarmManager.setAndAllowWhileIdle` 非精确排程、通知权限按需申请、通知只展示不调用模型）；`ReminderReceiver` 到点原子标记 FIRED 并展示通知；`ReminderRescheduleReceiver` 在系统重启/时区/时间变化时重排，应用启动 `rescheduleAllPending` 将过期未触发标为 `MISSED`；`todo_proposal`/`reminder_proposal` 卡片确认才写业务数据、忽略不写，重复/新 actionId 幂等，提醒时间不确定时空时间拒绝创建；好友删除清理其角色业务数据。备份 schema v6 导出/导入新增角色业务数据（只还原记录、不重排提醒、不重放动作），校验新增数量/字段大小/孤儿引用；`FriendConfigCodec` 配置包仍不含私密业务记录。Room v9→v10 迁移与 schema 10；版本升至 0.6.0（versionCode=6）。单元测试 302 项通过。
+
+## 1. 产品定位与不可变约束
 
 ## 1. 产品定位与不可变约束
 
@@ -69,10 +73,10 @@
 | 导入导出 | 已实现基础 | JSON、事务导入、ZIP 媒体、附件恢复、校验、密码保护备份、Markdown/TXT 导出；需实际跨版本恢复验证 |
 | 图片消息 | 已实现基础 | AttachmentEntity/Store/Codec、图片选择/预览/删除、协议编码、视觉能力门控、历史图片配置 |
 | 语音功能 | 已实现基础 | SystemSttProvider、SystemTtsProvider、角色音色及语速、自动朗读、权限及失败回退；语音与 MIUI/HyperOS 实机待验收 |
-| 角色专属能力 | 已实现基础（v0.5.0） | 可组合能力注册表/策略/模板、`friend_capabilities` 持久化、编辑页模板与开关、能力快捷入口；`study.quiz` 可用，其余业务能力为 `PLANNED` 暂不开放；旧好友默认保持聊天+记忆 |
-| 互动卡片 | 已实现基础（v0.5.0） | `quiz_choice` 选择题卡片的受控解析校验、本地判分、幂等提交、旧版本/关闭能力/删除来源只读；原生玻璃卡片渲染；其它卡片类型待 P4 增加 |
-| 贴心朋友/老师/管家专属数据 | 尚未实现 | 人设与记忆已有基础，但尚未发现心情日记、教学进度、练习记录、独立日程/待办的实际数据和业务流程（v0.6.0 实现） |
-| 主动问候 | 待实现 | 有开场白、声音及记忆；未发现完整的本地计划/提醒/主动模型调用机制 |
+| 角色专属能力 | 已实现基础（v0.5.0，v0.6.0 扩充） | 可组合能力注册表/策略/模板、`friend_capabilities` 持久化、编辑页模板与开关、能力快捷入口；v0.6.0 首批业务能力（心情/事件/问候/讲解/练习/进度/待办/计划/提醒）均已可用；旧好友默认保持聊天+记忆，新能力需用户开启 |
+| 互动卡片 | 已实现基础（v0.5.0，v0.6.0 扩充） | 受控解析校验、本地判分/确认、幂等提交、旧版本/关闭能力/删除来源只读；卡片类型含单选、多选、简答、心情打卡、重要事件、待办建议、提醒建议；原生玻璃卡片渲染 |
+| 贴心朋友/老师/管家专属数据 | 已实现基础（v0.6.0） | Room v10 新增心情日记/重要事件/学习主题与尝试/待办/提醒表与仓库；聊天卡片、三个角色面板、老师配置与本地问候；心情/事件/学习/待办/提醒闭环已接通；仍待真机验收 |
+| 主动问候 | 已实现基础（v0.6.0） | 用户自行设置的本地问候提示（仅填输入框，不自动发消息、不调用模型）；模型主动调用、免打扰与调用预算留给后续阶段 |
 | 私人 APK 更新 | 尚待验收 | 版本码已递增，有新 Debug APK；未见 v0.4.0 私有签名 Release APK 的覆盖安装证明 |
 
 ## 3. 技术基线（不重构已有工程）
@@ -465,9 +469,9 @@ CardRenderer 渲染原生 Compose 组件
 | M10.0 | v0.4.x 检查点 | 新鲜构建/测试、真机回归、私人 APK 升级 | 不引入新产品功能；如发现阻塞性缺陷先修复 |
 | M10.1 / P3-01 | v0.5.0（已实现基础，待真机验收） | 角色模板、能力 registry/policy、持久化、编辑页、能力入口、兼容旧好友 | 用户可以创建/克隆角色并自由组合能力；无意外外发、覆盖或自动调用 |
 | M10.2 / P3-02 | v0.5.0（已实现基础，待真机验收） | 卡片协议、解析验证、原生渲染、动作分发与幂等、备份及版本兼容 | 至少一个简单交互测试卡能从聊天产生、持久化和安全操作，错误输出可退化 |
-| M11.1 / P4 | v0.6.0 | 贴心朋友：选择式心情卡、事件记录、权限与历史 | 提交、查看、删除及记忆外发控制的闭环通过 |
-| M11.2 / P4 | v0.6.0 | 辅导老师：讲解、测验、练习记录、学习进度 | 题目、作答、评价、复习回路通过，不同老师隔离 |
-| M11.3 / P4 | v0.6.0 | 生活管家：任务建议、确认、本地待办和提醒 | 提案、创建、勾选、取消、通知权限及恢复通过 |
+| M11.1 / P4 | v0.6.0（已实现基础，待真机验收） | 贴心朋友：选择式心情卡、事件记录、权限与历史 | 提交、查看、删除及记忆外发控制的闭环通过 |
+| M11.2 / P4 | v0.6.0（已实现基础，待真机验收） | 辅导老师：讲解、测验、练习记录、学习进度 | 题目、作答、评价、复习回路通过，不同老师隔离 |
+| M11.3 / P4 | v0.6.0（已实现基础，待真机验收） | 生活管家：任务建议、确认、本地待办和提醒 | 提案、创建、勾选、取消、通知权限及恢复通过 |
 | M11.4 | v0.6.0 私人稳定版 | 三种代表性角色组合验证、完整备份、真机交互 | 同一好友组合多个能力，关闭后行为正确；现有聊天不退化 |
 | M12 / P5 | v0.7.x 及以后 | 英语陪练、阅读、成长/创意、可选主动问候、分享入口、群聊协作等 | 按真实需求逐项新增、独立开关，不为了版本号堆功能 |
 
@@ -482,6 +486,6 @@ CardRenderer 渲染原生 Compose 组件
 
 ## 13. 下一次开发任务（直接执行入口）
 
-> 以 `D:\project\AiChat` 当前 `main`、HEAD `1823577` 之上的工作区（v0.5.0 / Room v9 / 备份 schema v5）为基线，先完成 M10.0 检查点与 v0.5.0 真机验收（能力开关、示例选择题卡片、旧好友兼容、备份往返、v8→v9 覆盖安装）。随后实现 **P4（v0.6.0）**：把贴心朋友的心情/事件、辅导老师的练习/进度、生活管家的本地待办/提醒打通为真实业务闭环，并为对应卡片类型接入已有的受控卡片解析/门控/幂等动作链路；不重复 P0/P1/P2/P3 基础，不面向编程场景写死角色，规划中能力未完成前必须继续标明未实现或不展示。按需分批迁移（Room v10、备份 schema 后续版本），同步测试与备份兼容。当前无自建服务器、仅个人自用、不上架，保持轻量。
+> 以 `D:\project\AiChat` 当前 `main` 之上的 v0.6.0 工作区（Room v10 / 备份 schema v6）为基线，先完成 v0.6.0 真机验收：三种角色模板创建与能力开关、聊天内的心情/事件/单多选/简答/待办/提醒卡片确认与幂等、三个角色面板（陪伴记录/学习记录/生活计划）、提醒授权与到点通知/重启与时区重排、关闭能力后只读与数据保留、旧好友兼容、备份往返与 v9→v10 覆盖安装。随后按真实需求进行 **P5（v0.7.x 及以后）**：英语陪练、阅读伙伴、创意伙伴、成长导师等新增能力定义与卡片类型（复用现有能力注册/卡片协议/业务数据隔离/幂等链路），以及可选的模型主动问候（含免打扰与每日预算，默认关闭）、Android 分享入口、多模型对比、模型用量等通用能力；不重复 P0～P4，不为了版本号堆功能。后续每个阶段按需分批迁移并同步测试与备份兼容。当前无自建服务器、仅个人自用、不上架，保持轻量。
 
-P4 能力入口（`companion.mood_journal`、`study.explain`、`study.progress`、`life.todo` 等）只有在真实数据与交互闭环完成后才从 `PLANNED` 改为 `AVAILABLE`。
+P4 已落地的能力（`companion.mood_journal`、`companion.important_events`、`companion.greeting`、`study.explain`、`study.quiz`、`study.progress`、`life.todo`、`life.plan`、`life.reminder`）已从 `PLANNED` 转为 `AVAILABLE`；后续新能力同样只有在真实数据与交互闭环完成后才转为 `AVAILABLE`。

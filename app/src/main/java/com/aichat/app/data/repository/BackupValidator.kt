@@ -30,6 +30,8 @@ object BackupValidator {
     const val MAX_MODEL_CONFIGS = 20_000
     const val MAX_CAPABILITIES = 50_000
     const val MAX_MESSAGE_CARDS = 100_000
+    const val MAX_ROLE_RECORDS = 100_000
+    const val MAX_ROLE_FIELD_CHARS = 20_000
     const val MAX_MESSAGE_CHARS = 2_000_000
     const val MAX_FIELD_CHARS = 200_000
 
@@ -50,6 +52,16 @@ object BackupValidator {
         checkLimit("模型配置", file.modelConfigs.size, MAX_MODEL_CONFIGS)?.let { return BackupValidation.Invalid(it) }
         checkLimit("能力配置", file.friendCapabilities.size, MAX_CAPABILITIES)?.let { return BackupValidation.Invalid(it) }
         checkLimit("互动卡片", file.messageCards.size, MAX_MESSAGE_CARDS)?.let { return BackupValidation.Invalid(it) }
+        listOf(
+            "心情记录" to file.moodEntries.size,
+            "重要事件" to file.importantEvents.size,
+            "学习主题" to file.studyTopics.size,
+            "答题记录" to file.studyAttempts.size,
+            "待办" to file.todoItems.size,
+            "提醒" to file.reminders.size,
+        ).forEach { (label, count) ->
+            checkLimit(label, count, MAX_ROLE_RECORDS)?.let { return BackupValidation.Invalid(it) }
+        }
 
         val warnings = mutableListOf<String>()
 
@@ -74,6 +86,16 @@ object BackupValidator {
             ?.let { return BackupValidation.Invalid("记忆内容超出大小限制") }
         file.messageCards.firstOrNull { it.payloadJson.length > MAX_FIELD_CHARS || (it.resultJson?.length ?: 0) > MAX_FIELD_CHARS }
             ?.let { return BackupValidation.Invalid("卡片 ${it.cardId.take(12)} 内容超出大小限制") }
+        file.moodEntries.firstOrNull { it.mood.length > MAX_ROLE_FIELD_CHARS || (it.note?.length ?: 0) > MAX_ROLE_FIELD_CHARS }
+            ?.let { return BackupValidation.Invalid("心情记录内容超出大小限制") }
+        file.importantEvents.firstOrNull { it.title.length > MAX_ROLE_FIELD_CHARS || it.detail.length > MAX_ROLE_FIELD_CHARS }
+            ?.let { return BackupValidation.Invalid("重要事件内容超出大小限制") }
+        file.studyAttempts.firstOrNull { it.question.length > MAX_ROLE_FIELD_CHARS || it.userAnswer.length > MAX_ROLE_FIELD_CHARS }
+            ?.let { return BackupValidation.Invalid("答题记录内容超出大小限制") }
+        file.todoItems.firstOrNull { it.title.length > MAX_ROLE_FIELD_CHARS || it.notes.length > MAX_ROLE_FIELD_CHARS }
+            ?.let { return BackupValidation.Invalid("待办内容超出大小限制") }
+        file.reminders.firstOrNull { it.title.length > MAX_ROLE_FIELD_CHARS || it.note.length > MAX_ROLE_FIELD_CHARS }
+            ?.let { return BackupValidation.Invalid("提醒内容超出大小限制") }
 
         // 引用完整性：孤儿数据跳过而不是写入。
         val orphanMessages = file.messages.count { it.threadId !in threadIds }
@@ -87,6 +109,13 @@ object BackupValidator {
         val messageIds = file.messages.map { it.id }.toSet()
         val orphanCards = file.messageCards.count { it.messageId !in messageIds || it.threadId !in threadIds }
         if (orphanCards > 0) warnings += "跳过 $orphanCards 张指向不存在消息的卡片"
+        val orphanRoleRecords = file.moodEntries.count { it.ownerFriendId !in friendIds } +
+            file.importantEvents.count { it.ownerFriendId !in friendIds } +
+            file.studyTopics.count { it.ownerFriendId !in friendIds } +
+            file.studyAttempts.count { it.ownerFriendId !in friendIds } +
+            file.todoItems.count { it.ownerFriendId !in friendIds } +
+            file.reminders.count { it.ownerFriendId !in friendIds }
+        if (orphanRoleRecords > 0) warnings += "跳过 $orphanRoleRecords 条指向不存在好友的角色记录"
         val orphanGroupMemberThreads = file.groupMembers.map { it.threadId }.toSet() - threadIds
         if (orphanGroupMemberThreads.isNotEmpty()) warnings += "跳过 ${orphanGroupMemberThreads.size} 个无效群成员引用"
 

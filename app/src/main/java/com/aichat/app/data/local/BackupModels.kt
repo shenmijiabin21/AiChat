@@ -8,6 +8,8 @@ import kotlinx.serialization.Serializable
  * v2 增加：ModelConfig、Provider 明文授权、消息 requestId、记忆重要度、会话摘要模型、设置快照。
  * v5 增加：角色能力开关（FriendCapability）、消息互动卡片（MessageCard）与模板来源；
  * 卡片恢复只还原状态，不自动重放任何历史动作。
+ * v6 增加：角色业务数据（心情日记、重要事件、学习主题/尝试、本地待办、提醒）；
+ * 恢复只还原数据库记录，不重新排程提醒、不重放卡片动作、不触发模型请求。
  */
 @Serializable
 data class BackupFile(
@@ -25,11 +27,100 @@ data class BackupFile(
     val attachments: List<BackupAttachment> = emptyList(),
     val friendCapabilities: List<BackupFriendCapability> = emptyList(),
     val messageCards: List<BackupMessageCard> = emptyList(),
+    val moodEntries: List<BackupMoodEntry> = emptyList(),
+    val importantEvents: List<BackupImportantEvent> = emptyList(),
+    val studyTopics: List<BackupStudyTopic> = emptyList(),
+    val studyAttempts: List<BackupStudyAttempt> = emptyList(),
+    val todoItems: List<BackupTodoItem> = emptyList(),
+    val reminders: List<BackupReminder> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 5
+        const val SCHEMA_VERSION = 6
     }
 }
+
+@Serializable
+data class BackupMoodEntry(
+    val id: String,
+    val ownerFriendId: String,
+    val mood: String,
+    val note: String? = null,
+    val entryDate: Long = 0,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    val sourceMessageId: String? = null,
+)
+
+@Serializable
+data class BackupImportantEvent(
+    val id: String,
+    val ownerFriendId: String,
+    val title: String,
+    val detail: String = "",
+    val shareable: Boolean = false,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    val sourceMessageId: String? = null,
+)
+
+@Serializable
+data class BackupStudyTopic(
+    val id: String,
+    val ownerFriendId: String,
+    val subject: String = "",
+    val title: String,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+)
+
+@Serializable
+data class BackupStudyAttempt(
+    val id: String,
+    val ownerFriendId: String,
+    val topicId: String? = null,
+    val topicTitle: String = "",
+    val questionType: String = "SINGLE",
+    val question: String = "",
+    val userAnswer: String = "",
+    val correct: Boolean? = null,
+    val correctAnswer: String = "",
+    val explanation: String = "",
+    val evaluationSource: String = "LOCAL",
+    val createdAt: Long = 0,
+    val sourceMessageId: String? = null,
+)
+
+@Serializable
+data class BackupTodoItem(
+    val id: String,
+    val ownerFriendId: String,
+    val title: String,
+    val notes: String = "",
+    val status: String = "ACTIVE",
+    val priority: Int = 2,
+    val dueAt: Long? = null,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    val completedAt: Long? = null,
+    val sourceMessageId: String? = null,
+    val reminderId: String? = null,
+)
+
+@Serializable
+data class BackupReminder(
+    val id: String,
+    val ownerFriendId: String,
+    val title: String,
+    val note: String = "",
+    val remindAt: Long = 0,
+    val timeZone: String = "",
+    val status: String = "SCHEDULED",
+    val scheduleState: String = "SCHEDULED",
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    val firedAt: Long? = null,
+    val sourceMessageId: String? = null,
+)
 
 @Serializable
 data class BackupFriendCapability(
@@ -235,6 +326,12 @@ data class BackupStats(
     val attachments: Int = 0,
     val cards: Int = 0,
     val capabilities: Int = 0,
+    val moods: Int = 0,
+    val events: Int = 0,
+    val studyTopics: Int = 0,
+    val studyAttempts: Int = 0,
+    val todos: Int = 0,
+    val reminders: Int = 0,
     val mediaFiles: Int = 0,
     val skippedStaleStreaming: Int = 0,
     val overwritten: Int = 0,

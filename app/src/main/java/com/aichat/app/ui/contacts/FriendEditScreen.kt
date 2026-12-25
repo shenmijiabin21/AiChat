@@ -367,6 +367,102 @@ fun FriendEditScreen(
                         }
                     }
                 }
+                // 辅导老师：教学设置（保存在 study.explain 的 configJson，不包含学习记录）
+                if (com.aichat.app.domain.role.CapabilityIds.STUDY_EXPLAIN in state.enabledCapabilities) {
+                    item { Text("辅导设置（老师参数）", style = MaterialTheme.typography.labelLarge) }
+                    item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp), elevation = 0.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = state.tutorSubject,
+                                    onValueChange = viewModel::onTutorSubjectChange,
+                                    label = { Text("科目") },
+                                    placeholder = { Text("如：数学 / 英语") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    colors = glassTextFieldColors(),
+                                )
+                                OutlinedTextField(
+                                    value = state.tutorLanguage,
+                                    onValueChange = viewModel::onTutorLanguageChange,
+                                    label = { Text("讲解语言") },
+                                    placeholder = { Text("默认") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    colors = glassTextFieldColors(),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("难度", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                com.aichat.app.domain.model.TutorConfig.DIFFICULTY_OPTIONS.forEach { option ->
+                                    FilterChip(
+                                        selected = state.tutorDifficulty == option,
+                                        onClick = { viewModel.onTutorDifficultyChange(option) },
+                                        label = { Text(option) },
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("每次练习题量", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                (com.aichat.app.domain.model.TutorConfig.MIN_QUIZ_COUNT..com.aichat.app.domain.model.TutorConfig.MAX_QUIZ_COUNT).forEach { count ->
+                                    FilterChip(
+                                        selected = state.tutorQuizCount == count,
+                                        onClick = { viewModel.onTutorQuizCountChange(count) },
+                                        label = { Text(count.toString()) },
+                                    )
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("启发式：先提问引导再讲解", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                androidx.compose.material3.Switch(checked = state.tutorHeuristic, onCheckedChange = viewModel::onTutorHeuristicChange)
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("优先提问而不是直接给答案", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                androidx.compose.material3.Switch(checked = state.tutorPreferQuestions, onCheckedChange = viewModel::onTutorPreferQuestionsChange)
+                            }
+                        }
+                    }
+                }
+                // 贴心朋友：本地问候提示（只填入输入框，不自动发送、不调用模型）
+                if (com.aichat.app.domain.role.CapabilityIds.COMPANION_GREETING in state.enabledCapabilities) {
+                    item { Text("主动问候提示（本地）", style = MaterialTheme.typography.labelLarge) }
+                    item {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp), elevation = 0.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "只作为聊天页快捷提示，点击后填入输入框由你修改再发送；不自动发消息，不调用模型。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = state.greetingPromptInput,
+                                    onValueChange = viewModel::onGreetingPromptInputChange,
+                                    placeholder = { Text("如：今天过得怎么样？") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    colors = glassTextFieldColors(),
+                                )
+                                OutlinedButton(onClick = viewModel::addGreetingPrompt, enabled = state.greetingPromptInput.isNotBlank()) {
+                                    Text("添加")
+                                }
+                            }
+                            state.greetingPrompts.forEach { prompt ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(prompt, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { viewModel.removeGreetingPrompt(prompt) }) { Text("移除") }
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     val selectedName = state.providers.firstOrNull { it.id == state.providerId }?.name ?: "跟随全局（第一个可用渠道）"
                     ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {

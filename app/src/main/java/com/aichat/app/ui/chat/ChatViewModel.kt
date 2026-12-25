@@ -37,9 +37,11 @@ import com.aichat.app.domain.prompt.GroupPromptBuilder
 import com.aichat.app.domain.prompt.HistoryImageLoader
 import com.aichat.app.domain.prompt.MemoryRecall
 import com.aichat.app.domain.prompt.MessageContentCodec
+import com.aichat.app.domain.role.CapabilityIds
 import com.aichat.app.domain.role.CapabilityPrompt
 import com.aichat.app.domain.role.CardGate
 import com.aichat.app.domain.role.RoleCapabilityPolicy
+import com.aichat.app.domain.role.RoleContextBuilder
 import com.aichat.app.domain.voice.SpeechTextSanitizer
 import com.aichat.app.domain.voice.SttProvider
 import com.aichat.app.domain.voice.SttResult
@@ -56,6 +58,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -108,6 +112,8 @@ data class ChatUiState(
     val enabledCapabilities: Set<String> = emptySet(),
     /** 群聊各成员的能力开关（按好友 id）；群聊卡片按所属成员的能力门控。 */
     val capabilitiesByFriend: Map<String, Set<String>> = emptyMap(),
+    /** 贴心朋友：用户自行设置的本地问候提示（只填入输入框，不自动发送）。 */
+    val greetingPrompts: List<String> = emptyList(),
 ) {
     /** 当前好友已启用的可用能力（按注册表顺序），用于聊天页快捷入口。 */
     val activeCapabilities: List<com.aichat.app.domain.role.CapabilitySpec>
@@ -166,6 +172,9 @@ class ChatViewModel @Inject constructor(
     @ApplicationScope private val appScope: CoroutineScope,
     private val capabilityRepository: com.aichat.app.data.repository.RoleCapabilityRepository,
     private val cardRepository: com.aichat.app.data.repository.MessageCardRepository,
+    private val companionRepository: com.aichat.app.data.repository.CompanionRepository,
+    private val studyRepository: com.aichat.app.data.repository.StudyRepository,
+    private val lifeRepository: com.aichat.app.data.repository.LifeRepository,
 ) : ViewModel() {
 
     private val entryArg: String = savedStateHandle.get<String>("threadId").orEmpty()
@@ -224,6 +233,10 @@ class ChatViewModel @Inject constructor(
                     capabilityRepository.observeEnabled(friend.id).collect { enabled ->
                         _state.update { it.copy(enabledCapabilities = enabled) }
                     }
+                }
+                launch {
+                    runCatching { companionRepository.greetingPrompts(friend.id).prompts }
+                        .onSuccess { prompts -> _state.update { it.copy(greetingPrompts = prompts) } }
                 }
             }
             if (isGroup) {
@@ -687,13 +700,148 @@ class ChatViewModel @Inject constructor(
     fun submitQuizChoice(cardId: String, selectedIndex: Int) {
         if (threadId.isBlank()) return
         viewModelScope.launch {
-            when (val result = cardRepository.submitQuizChoice(cardId, selectedIndex)) {
-                is com.aichat.app.domain.card.CardActionResult.Invalid ->
-                    _state.update { it.copy(errorMessage = result.message) }
-                is com.aichat.app.domain.card.CardActionResult.ReadOnly ->
-                    _state.update { it.copy(errorMessage = result.reason) }
-                else -> Unit
+            handleCardAction(cardRepository.submitQuizChoice(cardId, selectedIndex))
+        }
+    }
+
+    /** 提交多选题答案（完全匹配才算对）。 */
+    fun submitQuizMulti(cardId: String, selectedIndices: Collection<Int>) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            handleCardAction(cardRepository.submitQuizMultiChoice(cardId, selectedIndices))
+        }
+    }
+
+    /** 提交简答题作答：先记录尝试，之后可手动或借助模型评估。 */
+    fun submitShortAnswer(cardId: String, answer: String) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            handleCardAction(cardRepository.submitShortAnswer(cardId, answer))
+        }
+    }
+
+    /** 简答题手动修正判定（MANUAL）。 */
+    fun correctShortAnswer(cardId: String, correct: Boolean) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            handleCardAction(cardRepository.updateShortAnswerEvaluation(cardId, correct, "MANUAL"))
+        }
+    }
+
+    /**
+     * 简答题：由用户主动选择「AI 评估」——调用当前好友绑定的模型判断作答是否基本正确，
+     * 结果明确标注来源为 AI（可能有误），用户可随后手动修正。模型失败时不修改判定并提示。
+     */
+    fun evaluateShortAnswerWithAi(cardId: String) {
+        if (threadId.isBlank() || _state.value.isGroup) return
+        val friend = _state.value.friend ?: return
+        viewModelScope.launch {
+            val card = _state.value.messages.flatMap { it.cards }.firstOrNull { it.cardId == cardId }
+            val payload = card?.payloadJson?.let { com.aichat.app.domain.card.CardCodec.decodeQuizShortPayload(it) }
+            val result = com.aichat.app.domain.card.CardCodec.decodeQuizShortResult(card?.resultJson)
+            if (payload == null || result == null) {
+                _state.update { it.copy(errorMessage = "简答题尚未提交，无法评估") }
+                return@launch
             }
+            val ready = chatRepository.resolveRuntime(friend) as? ChatRepository.RuntimeResolution.Ready
+            if (ready == null) {
+                _state.update { it.copy(errorMessage = "没有可用的模型渠道，无法 AI 评估；可手动判定") }
+                return@launch
+            }
+            val prompt = buildString {
+                append("请判断学生的简答题作答是否正确（只要意思基本正确即可判为正确）。")
+                append("只输出一行 JSON：{\"correct\":true 或 false,\"reason\":\"一句话说明\"}，不要输出其他内容。\n\n")
+                append("题目：").append(payload.question).append('\n')
+                if (payload.referenceAnswer.isNotBlank()) append("参考答案：").append(payload.referenceAnswer).append('\n')
+                append("学生作答：").append(result.answer)
+            }
+            val response = runCatching {
+                chatRepository.completeOnce(ready.runtime, ready.model, listOf(ChatMessage.text(com.aichat.app.domain.model.ChatRole.USER, prompt)))
+            }.getOrNull()
+            val raw = response?.getOrNull()
+            if (raw.isNullOrBlank()) {
+                _state.update { it.copy(errorMessage = "AI 评估失败，未修改判定；可重试或手动判断") }
+                return@launch
+            }
+            val verdict = parseAiEvaluation(raw)
+            if (verdict == null) {
+                _state.update { it.copy(errorMessage = "AI 评估结果无法解析，未修改判定；可手动判断") }
+                return@launch
+            }
+            handleCardAction(
+                cardRepository.updateShortAnswerEvaluation(
+                    cardId, verdict.first, "AI", explanation = verdict.second,
+                )
+            )
+        }
+    }
+
+    /** 解析 AI 评估返回的一行 JSON（或宽松文本）；无法解析返回 null。 */
+    private fun parseAiEvaluation(raw: String): Pair<Boolean, String?>? {
+        val text = raw.trim()
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        return runCatching {
+            val obj = com.aichat.app.domain.card.CardCodec.json.parseToJsonElement(text.substring(start, end + 1))
+                as? kotlinx.serialization.json.JsonObject ?: return null
+            val correct = (obj["correct"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: return null
+            val reason = (obj["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            correct to reason
+        }.getOrNull()
+    }
+
+    /** 用户确认心情打卡（记录为本地心情日记）。 */
+    fun confirmMood(cardId: String, mood: String, note: String?) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            handleCardAction(cardRepository.confirmMoodCheckin(cardId, mood, note))
+                .also { _state.update { it.copy(errorMessage = null) } }
+        }
+    }
+
+    /** 用户确认重要事件（保存为本地记忆；默认不共享给上下文）。 */
+    fun confirmEvent(cardId: String, title: String, detail: String, shareable: Boolean) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            handleCardAction(cardRepository.confirmEventNote(cardId, title, detail, shareable))
+        }
+    }
+
+    /** 用户确认待办建议（写入本地待办）。 */
+    fun confirmTodo(cardId: String, title: String, notes: String, dueAt: Long?, priority: Int) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            handleCardAction(cardRepository.confirmTodoProposal(cardId, title, notes, dueAt, priority))
+        }
+    }
+
+    /** 用户确认提醒建议（时间必须由用户确认且晚于现在）。 */
+    fun confirmReminder(cardId: String, title: String, remindAt: Long?, note: String) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            handleCardAction(cardRepository.confirmReminderProposal(cardId, title, remindAt, note))
+        }
+    }
+
+    /** 忽略提案类卡片（不写业务数据）。 */
+    fun dismissProposal(cardId: String) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            handleCardAction(cardRepository.dismissProposal(cardId))
+        }
+    }
+
+    /**
+     * 统一卡片动作结果提示：Invalid/ReadOnly 给出可读原因；Success/AlreadyHandled 无提示。
+     */
+    private fun handleCardAction(result: com.aichat.app.domain.card.CardActionResult) {
+        when (result) {
+            is com.aichat.app.domain.card.CardActionResult.Invalid ->
+                _state.update { it.copy(errorMessage = result.message) }
+            is com.aichat.app.domain.card.CardActionResult.ReadOnly ->
+                _state.update { it.copy(errorMessage = result.reason) }
+            else -> Unit
         }
     }
 
@@ -704,6 +852,13 @@ class ChatViewModel @Inject constructor(
         val merged = if (current.isBlank()) prompt else "$current\n$prompt"
         _state.update { it.copy(input = merged, errorMessage = null) }
         draftValue = merged
+    }
+
+    /** 主动问候（本地提示）：直接替换输入框为提示文本，由用户修改后发送。 */
+    fun applyGreetingPrompt(prompt: String) {
+        if (prompt.isBlank()) return
+        _state.update { it.copy(input = prompt, errorMessage = null) }
+        draftValue = prompt
     }
 
     // ---- 会话导出（P1-05） ----
@@ -933,6 +1088,7 @@ class ChatViewModel @Inject constructor(
         val memories = if (shareMemories && RoleCapabilityPolicy.canInjectMemories(enabledCapabilities)) {
             recallMemories(friendMemoryId, userMessage, ready)
         } else emptyList()
+        val roleContext = roleContextFor(friend.id, enabledCapabilities)
         return ContextBuilder.buildPrivate(
             friend = friend,
             history = historyBeforeUser,
@@ -946,7 +1102,8 @@ class ChatViewModel @Inject constructor(
             historyAttachments = attachmentsByMessage,
             historyImageLoader = imageLoader,
             includeHistoryImages = includeHistoryImages,
-            capabilityPrompt = CapabilityPrompt.build(enabledCapabilities),
+            capabilityPrompt = listOf(CapabilityPrompt.build(enabledCapabilities), roleContext)
+                .filter { it.isNotBlank() }.joinToString("\n\n"),
         ).messages
     }
 
@@ -954,6 +1111,17 @@ class ChatViewModel @Inject constructor(
         val recallBudget = (ModelConfig.requestBudget(chatRepository.modelConfig(ready.providerId, ready.model)) / 6)
             .coerceAtMost(MemoryRecall.DEFAULT_BUDGET_TOKENS)
         return memoryRepository.recall(friendId, query, budgetTokens = recallBudget)
+    }
+
+    /** 角色配置（老师参数）+ 用户明确允许分享的重要事件；未授权/能力关闭时为空。 */
+    private suspend fun roleContextFor(friendId: String, enabledCapabilities: Set<String>): String {
+        val tutorConfig = if (RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.STUDY_EXPLAIN)) {
+            studyRepository.tutorConfig(friendId)
+        } else null
+        val shareableEvents = if (RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.COMPANION_IMPORTANT_EVENTS)) {
+            companionRepository.shareableEventsForContext(friendId)
+        } else emptyList()
+        return RoleContextBuilder.compose(enabledCapabilities, tutorConfig, shareableEvents)
     }
 
     // ---------- 群聊 ----------
@@ -1041,6 +1209,7 @@ class ChatViewModel @Inject constructor(
         val effectiveAttachments = if (gate.allowsVision()) attachments else emptyMap()
         // 群聊各成员按自己的角色能力配置：关闭长期记忆不注入，启用随堂练习才附卡片协议。
         val memberCapabilities = capabilityRepository.enabledFor(member.id)
+        val memberRoleContext = roleContextFor(member.id, memberCapabilities)
         val context = GroupPromptBuilder.buildForMember(
             speaker = member,
             members = members,
@@ -1056,7 +1225,8 @@ class ChatViewModel @Inject constructor(
             historyImageLoader = imageLoader,
             includeHistoryImages = thread?.includeHistoryImages ?: false,
             currentImageMessageId = currentUserMessageId,
-            capabilityPrompt = CapabilityPrompt.build(memberCapabilities),
+            capabilityPrompt = listOf(CapabilityPrompt.build(memberCapabilities), memberRoleContext)
+                .filter { it.isNotBlank() }.joinToString("\n\n"),
         )
         val result = streamOne(
             requestId = requestId,
@@ -1292,7 +1462,8 @@ class ChatViewModel @Inject constructor(
         } else {
             _state.value.friend?.let { friend ->
                 val enabled = capabilityRepository.enabledFor(friend.id)
-                _state.update { it.copy(enabledCapabilities = enabled) }
+                val prompts = runCatching { companionRepository.greetingPrompts(friend.id).prompts }.getOrDefault(emptyList())
+                _state.update { it.copy(enabledCapabilities = enabled, greetingPrompts = prompts) }
             }
         }
     }
