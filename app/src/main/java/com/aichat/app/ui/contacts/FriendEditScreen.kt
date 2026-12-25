@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,9 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -24,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +61,7 @@ import com.aichat.app.ui.components.FriendAvatar
 fun FriendEditScreen(
     friendId: String?,
     onBack: () -> Unit,
+    onCloned: (String) -> Unit = {},
     viewModel: FriendEditViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -144,6 +150,69 @@ fun FriendEditScreen(
                         onValueChange = viewModel::onGreetingChange,
                         label = { Text(stringResource(R.string.friend_greeting)) },
                         supportingText = { Text("新建好友时作为第一条消息") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
+                    )
+                }
+                item {
+                    Text("角色设定（可视化）", style = MaterialTheme.typography.labelLarge)
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = state.callSelf,
+                            onValueChange = viewModel::onCallSelfChange,
+                            label = { Text("自称") },
+                            placeholder = { Text("如：小艾") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            colors = glassTextFieldColors(),
+                        )
+                        OutlinedTextField(
+                            value = state.callUser,
+                            onValueChange = viewModel::onCallUserChange,
+                            label = { Text("对用户的称呼") },
+                            placeholder = { Text("如：主人") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            colors = glassTextFieldColors(),
+                        )
+                    }
+                }
+                item {
+                    OutlinedTextField(
+                        value = state.speakingStyle,
+                        onValueChange = viewModel::onSpeakingStyleChange,
+                        label = { Text("交流风格") },
+                        placeholder = { Text("如：温柔、简洁、偶尔用颜文字") },
+                        minLines = 1,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = glassTextFieldColors(),
+                    )
+                }
+                item {
+                    val replyLengthOptions = com.aichat.app.domain.prompt.PersonaFields.REPLY_LENGTH_OPTIONS
+                    Text("回复长度", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        replyLengthOptions.forEach { option ->
+                            FilterChip(
+                                selected = state.replyLength == option,
+                                onClick = { viewModel.onReplyLengthChange(option) },
+                                label = { Text(option.ifBlank { "默认" }) },
+                            )
+                        }
+                    }
+                }
+                item {
+                    OutlinedTextField(
+                        value = state.backgroundStory,
+                        onValueChange = viewModel::onBackgroundStoryChange,
+                        label = { Text("角色背景") },
+                        placeholder = { Text("角色的身份、经历、世界设定等") },
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth(),
                         colors = glassTextFieldColors(),
@@ -246,10 +315,45 @@ fun FriendEditScreen(
                     }
                 }
         }
+        if (!state.isNew) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(onClick = viewModel::exportConfig, modifier = Modifier.weight(1f)) {
+                    Text("导出配置")
+                }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.clone(onCloned = { newId ->
+                            onCloned(newId)
+                        })
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("克隆好友") }
+            }
+        }
         Button(
             onClick = viewModel::save,
             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
         ) { Text(stringResource(R.string.friend_save)) }
+    }
+
+    state.exportedConfig?.let { json ->
+        AlertDialog(
+            onDismissRequest = viewModel::consumeExportedConfig,
+            title = { Text("好友配置（不含 API Key / 聊天 / 记忆）") },
+            text = {
+                Column {
+                    SelectionContainer {
+                        Text(json, style = MaterialTheme.typography.bodySmall, maxLines = 12)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::consumeExportedConfig) { Text("关闭") }
+            },
+        )
     }
 
     if (state.saved) {

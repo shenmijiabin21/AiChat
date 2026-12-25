@@ -30,10 +30,18 @@ data class FriendEditUiState(
     val maxTokensText: String = "",
     val providerId: String? = null,
     val model: String = "",
+    /** 可视化人设字段（由 PromptBuilder 组合）。 */
+    val callUser: String = "",
+    val callSelf: String = "",
+    val speakingStyle: String = "",
+    val replyLength: String = "",
+    val backgroundStory: String = "",
     val providers: List<ProviderConfig> = emptyList(),
     val isImportingAvatar: Boolean = false,
     val errorMessage: String? = null,
     val saved: Boolean = false,
+    /** 导出的好友配置 JSON（用于分享/保存）。 */
+    val exportedConfig: String? = null,
 ) {
     val hasImageAvatar: Boolean get() = AvatarRefs.isImageRef(avatar)
 }
@@ -75,6 +83,11 @@ class FriendEditViewModel @Inject constructor(
                         maxTokensText = friend.maxTokens?.toString().orEmpty(),
                         providerId = friend.providerId,
                         model = friend.model.orEmpty(),
+                        callUser = friend.callUser.orEmpty(),
+                        callSelf = friend.callSelf.orEmpty(),
+                        speakingStyle = friend.speakingStyle.orEmpty(),
+                        replyLength = friend.replyLength.orEmpty(),
+                        backgroundStory = friend.backgroundStory.orEmpty(),
                     )
                 }
             }
@@ -91,6 +104,11 @@ class FriendEditViewModel @Inject constructor(
     fun onMaxTokensChange(v: String) = _state.update { it.copy(maxTokensText = v) }
     fun onProviderChange(id: String?) = _state.update { it.copy(providerId = id, model = "") }
     fun onModelChange(v: String) = _state.update { it.copy(model = v) }
+    fun onCallUserChange(v: String) = _state.update { it.copy(callUser = v) }
+    fun onCallSelfChange(v: String) = _state.update { it.copy(callSelf = v) }
+    fun onSpeakingStyleChange(v: String) = _state.update { it.copy(speakingStyle = v) }
+    fun onReplyLengthChange(v: String) = _state.update { it.copy(replyLength = v) }
+    fun onBackgroundStoryChange(v: String) = _state.update { it.copy(backgroundStory = v) }
 
     /** 从相册选图后调用：解码压缩并保存到私有目录。 */
     fun onImagePicked(uri: Uri) {
@@ -130,6 +148,11 @@ class FriendEditViewModel @Inject constructor(
                     maxTokens = maxTokens,
                     providerId = s.providerId,
                     model = s.model.ifBlank { null },
+                    callUser = s.callUser,
+                    callSelf = s.callSelf,
+                    speakingStyle = s.speakingStyle,
+                    replyLength = s.replyLength,
+                    backgroundStory = s.backgroundStory,
                 )
             }.onSuccess {
                 // 旧图片头像已不再被引用时删除，避免残留文件。
@@ -137,6 +160,28 @@ class FriendEditViewModel @Inject constructor(
                 if (old != null && old != s.avatar) avatarStore.delete(old)
                 _state.update { it.copy(saved = true, errorMessage = null) }
             }.onFailure { error -> _state.update { it.copy(errorMessage = error.message ?: "保存失败") } }
+        }
+    }
+
+    /** 导出当前好友配置（不含 Key / 聊天 / 记忆）。 */
+    fun exportConfig() {
+        val id = _state.value.friendId ?: return
+        viewModelScope.launch {
+            val json = friendRepository.exportConfig(id)
+            if (json == null) _state.update { it.copy(errorMessage = "导出失败") }
+            else _state.update { it.copy(exportedConfig = json, errorMessage = null) }
+        }
+    }
+
+    fun consumeExportedConfig() = _state.update { it.copy(exportedConfig = null) }
+
+    /** 克隆当前好友（仅编辑模式可用），返回新好友 id 用于跳转。 */
+    fun clone(onCloned: (String) -> Unit) {
+        val id = _state.value.friendId ?: return
+        viewModelScope.launch {
+            val copy = friendRepository.clone(id)
+            if (copy == null) _state.update { it.copy(errorMessage = "克隆失败") }
+            else onCloned(copy.id)
         }
     }
 }

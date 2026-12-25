@@ -21,4 +21,6 @@ data class MemoryEntity(
     /** 最近一次被注入上下文的时间；用于「最近使用」加权。 */
     val lastUsedAt: Long? = null,
     val useCount: Int = 0,
+    /** 作用域：friend = 好友独立记忆；global = 全局记忆（所有好友共享）。 */
+    val scope: String = "friend",
 )

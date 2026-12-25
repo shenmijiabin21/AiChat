@@ -47,6 +47,12 @@ data class Friend(
     val isBuiltin: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
+    /** 可视化人设：留空时退回 systemPrompt。 */
+    val callUser: String? = null,
+    val callSelf: String? = null,
+    val speakingStyle: String? = null,
+    val replyLength: String? = null,
+    val backgroundStory: String? = null,
 )
 
 data class ChatThread(
@@ -64,7 +70,24 @@ data class ChatThread(
     val createdAt: Long,
     val summaryProviderId: String? = null,
     val summaryModel: String? = null,
-)
+    val kind: String = ThreadKind.PRIMARY,
+    val parentThreadId: String? = null,
+    val archived: Boolean = false,
+    val shareMemories: Boolean = true,
+    val draft: String? = null,
+    val backgroundRef: String? = null,
+    val accentColor: Int? = null,
+    val updatedAt: Long = createdAt,
+) {
+    val isTopic: Boolean get() = kind == ThreadKind.TOPIC
+    val isGroup: Boolean get() = type == ThreadType.GROUP
+}
+
+object ThreadKind {
+    const val PRIMARY = "PRIMARY"
+    const val TOPIC = "TOPIC"
+    const val GROUP = "GROUP"
+}
 
 data class Message(
     val id: String,
@@ -83,7 +106,14 @@ data class Message(
     val createdAt: Long,
     val requestId: String? = null,
     val updatedAt: Long = createdAt,
-)
+    /** 同一 replyGroupId 下互为版本（编辑旧消息/重新生成产生新变体）。 */
+    val replyGroupId: String? = null,
+    val variantIndex: Int = 0,
+    val activeVersion: Boolean = true,
+    val quoteMessageId: String? = null,
+) {
+    val isUser: Boolean get() = senderType == MessageSender.USER
+}
 
 object ThreadType {
     const val PRIVATE = "PRIVATE"

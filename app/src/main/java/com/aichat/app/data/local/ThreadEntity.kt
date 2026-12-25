@@ -25,4 +25,18 @@ data class ThreadEntity(
     /** 群聊专用摘要模型（渠道 id + 模型名）；为空时退回群成员/好友的模型。 */
     val summaryProviderId: String? = null,
     val summaryModel: String? = null,
+    /** PRIMARY（好友主私聊）/ TOPIC（独立话题）/ GROUP。 */
+    val kind: String = "PRIMARY",
+    /** 话题所属的好友主会话 id；PRIMARY 与 GROUP 为 null。 */
+    val parentThreadId: String? = null,
+    val archived: Boolean = false,
+    /** 话题可共享好友记忆（好友全局记忆 + 独立记忆），默认 true。 */
+    val shareMemories: Boolean = true,
+    /** 输入草稿（按 threadId 保存）。 */
+    val draft: String? = null,
+    /** 独立聊天背景引用（"backgrounds/<文件名>"）；null 表示跟随全局。 */
+    val backgroundRef: String? = null,
+    /** 独立强调色（ARGB 整数）；null 表示跟随全局。 */
+    val accentColor: Int? = null,
+    val updatedAt: Long = createdAt,
 )

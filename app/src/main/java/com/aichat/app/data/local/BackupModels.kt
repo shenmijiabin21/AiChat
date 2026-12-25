@@ -19,11 +19,24 @@ data class BackupFile(
     val providers: List<BackupProvider> = emptyList(),
     val modelConfigs: List<BackupModelConfig> = emptyList(),
     val settings: BackupSettings? = null,
+    val favorites: List<BackupFavorite> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 2
+        const val SCHEMA_VERSION = 3
     }
 }
+
+@Serializable
+data class BackupFavorite(
+    val id: String,
+    val messageId: String,
+    val threadId: String,
+    val senderType: String,
+    val senderName: String? = null,
+    val content: String,
+    val note: String? = null,
+    val createdAt: Long = 0,
+)
 
 @Serializable
 data class BackupSettings(
@@ -68,6 +81,7 @@ data class BackupMemory(
     val importance: Int = 3,
     val lastUsedAt: Long? = null,
     val useCount: Int = 0,
+    val scope: String = "friend",
 )
 
 @Serializable
@@ -87,6 +101,11 @@ data class BackupFriend(
     val isBuiltin: Boolean = false,
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    val callUser: String? = null,
+    val callSelf: String? = null,
+    val speakingStyle: String? = null,
+    val replyLength: String? = null,
+    val backgroundStory: String? = null,
 )
 
 @Serializable
@@ -102,6 +121,14 @@ data class BackupThread(
     val createdAt: Long = 0,
     val summaryProviderId: String? = null,
     val summaryModel: String? = null,
+    val kind: String = "PRIMARY",
+    val parentThreadId: String? = null,
+    val archived: Boolean = false,
+    val shareMemories: Boolean = true,
+    val draft: String? = null,
+    val backgroundRef: String? = null,
+    val accentColor: Int? = null,
+    val updatedAt: Long = 0,
 )
 
 @Serializable
@@ -121,6 +148,10 @@ data class BackupMessage(
     val createdAt: Long = 0,
     val requestId: String? = null,
     val updatedAt: Long = 0,
+    val replyGroupId: String? = null,
+    val variantIndex: Int = 0,
+    val activeVersion: Boolean = true,
+    val quoteMessageId: String? = null,
 )
 
 @Serializable

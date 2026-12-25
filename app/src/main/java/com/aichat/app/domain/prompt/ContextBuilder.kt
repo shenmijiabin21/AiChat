@@ -47,7 +47,15 @@ object ContextBuilder {
         includeStopped: Boolean = false,
     ): ContextResult {
         val systemText = buildString {
-            append(PromptBuilder.buildSystemPrompt(friend.systemPrompt, friend.name, userName, languageHint))
+            append(
+                PromptBuilder.buildSystemPrompt(
+                    friendSystemPrompt = friend.systemPrompt,
+                    charName = friend.name,
+                    userName = userName,
+                    languageHint = languageHint,
+                    persona = PersonaFields.compose(friend),
+                )
+            )
             if (memories.isNotEmpty()) {
                 append("\n\n【关于用户的长期记忆】\n")
                 memories.forEach { append("- ").append(it).append('\n') }
@@ -58,7 +66,7 @@ object ContextBuilder {
             }
         }
         val usable = history
-            .filter { MessageStatus.fromName(it.status).isUsableForContext(includeStopped) }
+            .filter { it.activeVersion && MessageStatus.fromName(it.status).isUsableForContext(includeStopped) }
             .let { SummaryPlanner.afterCursor(it, summaryCursorId) { entity -> entity.id } }
 
         val budget = budgetTokens.coerceAtLeast(1)

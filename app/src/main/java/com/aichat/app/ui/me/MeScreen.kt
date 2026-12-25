@@ -29,7 +29,9 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -69,10 +71,13 @@ fun MeScreen(
     onImport: () -> Unit,
     importMessage: String?,
     onExportJson: (() -> Unit)? = null,
+    onExportEncrypted: (() -> Unit)? = null,
     importBusy: Boolean = false,
     onOpenAppearance: () -> Unit = {},
     onOpenAi: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenGlobalMemories: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
@@ -81,6 +86,7 @@ fun MeScreen(
     val shownName = (userNameDraft ?: settings.userName).ifBlank { "林知夏" }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showNicknameDialog by remember { mutableStateOf(false) }
+    var showLowPerfSwitch by remember { mutableStateOf(false) }
 
     val pickAvatar = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -193,6 +199,22 @@ fun MeScreen(
                 onClick = onOpenHistory,
                 accentTint = Color(0xFF9A7BFF),
             )
+            // 收藏消息
+            MeCard(
+                icon = Icons.Filled.Star,
+                title = "收藏消息",
+                subtitle = "收藏的重要回答与片段",
+                onClick = onOpenFavorites,
+                accentTint = Color(0xFFFFC107),
+            )
+            // 全局记忆
+            MeCard(
+                icon = Icons.Filled.Public,
+                title = "全局记忆",
+                subtitle = "所有好友共享的长期记忆",
+                onClick = onOpenGlobalMemories,
+                accentTint = Color(0xFF4DB6AC),
+            )
             // 关于应用
             MeCard(
                 icon = Icons.Filled.Info,
@@ -299,6 +321,21 @@ fun MeScreen(
                             showSettingsSheet = false
                             exportJson()
                         }
+                    }
+                    onExportEncrypted?.let { exportEncrypted ->
+                        SettingsItem(
+                            title = "导出加密备份（ZIP + 密码）",
+                            subtitle = "用密码加密完整备份（含媒体），密码不保存；请牢记密码",
+                        ) {
+                            showSettingsSheet = false
+                            exportEncrypted()
+                        }
+                    }
+                    SettingsItem(
+                        title = "低性能模式",
+                        subtitle = if (settings.lowPerformanceMode) "已开启（减少模糊与动画）" else "已关闭",
+                    ) {
+                        viewModel.setLowPerformanceMode(!settings.lowPerformanceMode)
                     }
                     SettingsItem(
                         title = if (importBusy) "正在导入…" else "导入数据",

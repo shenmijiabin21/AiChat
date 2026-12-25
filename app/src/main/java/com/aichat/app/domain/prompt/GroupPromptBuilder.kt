@@ -36,7 +36,15 @@ object GroupPromptBuilder {
         val displayName = userName?.takeIf { it.isNotBlank() } ?: "用户"
         val friendsById = members.associateBy { it.id }
         val systemText = buildString {
-            append(PromptBuilder.buildSystemPrompt(speaker.systemPrompt, speaker.name, userName, languageHint))
+            append(
+                PromptBuilder.buildSystemPrompt(
+                    friendSystemPrompt = speaker.systemPrompt,
+                    charName = speaker.name,
+                    userName = userName,
+                    languageHint = languageHint,
+                    persona = PersonaFields.compose(speaker),
+                )
+            )
             append("\n\n【群聊说明】\n")
             append("你正在一个多人群聊里，群成员有：")
             append(members.joinToString("、") { it.name })
@@ -58,7 +66,7 @@ object GroupPromptBuilder {
         var remaining = budgetTokens - TokenEstimator.estimate(systemMessage) - TokenEstimator.estimate(turnPrompt)
 
         val usable = history
-            .filter { MessageStatus.fromName(it.status).isUsableForContext(includeStopped) }
+            .filter { it.activeVersion && MessageStatus.fromName(it.status).isUsableForContext(includeStopped) }
             .let { SummaryPlanner.afterCursor(it, summaryCursorId) { entity -> entity.id } }
             .takeLast(maxMessages)
 

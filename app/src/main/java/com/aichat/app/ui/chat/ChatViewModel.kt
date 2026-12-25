@@ -63,19 +63,43 @@ data class ChatUiState(
     val errorMessage: String? = null,
     /** 会话无效（不存在或已被删除）时显示不可用状态，禁止发送。 */
     val invalidThread: Boolean = false,
+    /** 当前会话（可能为话题）；用于标题、草稿、独立主题等。 */
+    val thread: com.aichat.app.domain.model.ChatThread? = null,
+    /** 引用回复的目标消息（发送时附带引用）。 */
+    val replyTo: Message? = null,
+    /** 当前会话所有消息（含所有版本）中，当前活跃版本序列用于展示。 */
+    val versionsByGroup: Map<String, MessageVersionInfo> = emptyMap(),
+    /** 当前用户对每条消息的收藏状态（messageId -> favoriteId）。 */
+    val favoriteIds: Map<String, String> = emptyMap(),
+    /** 话题列表（主私聊入口下的独立话题）。 */
+    val topics: List<com.aichat.app.domain.model.ChatThread> = emptyList(),
 ) {
     /**
-     * 界面上展示的消息：把内存中的流式内容覆盖到对应消息上，避免逐 token 写库。
+     * 界面上展示的消息：只展示活跃版本；把内存中的流式内容覆盖到对应消息上，避免逐 token 写库。
      * 用派生字段在构造时算一次（配合 copy 时传入新值），避免在 getter 里每次重组都重新 map。
      */
-    val displayMessages: List<Message> = if (streamingMessageId == null) messages else messages.map { msg ->
-        if (msg.id == streamingMessageId) {
-            msg.copy(content = streamingContent, reasoningContent = streamingReasoning.ifEmpty { null })
-        } else msg
+    val displayMessages: List<Message> = run {
+        val active = if (versionsByGroup.isEmpty()) messages else messages.filter { msg ->
+            val key = "${msg.replyGroupId ?: msg.id}:${msg.senderType.name}"
+            versionsByGroup[key]?.let { info -> info.activeMessageId == msg.id } ?: true
+        }
+        if (streamingMessageId == null) active else active.map { msg ->
+            if (msg.id == streamingMessageId) {
+                msg.copy(content = streamingContent, reasoningContent = streamingReasoning.ifEmpty { null })
+            } else msg
+        }
     }
 
     fun memberById(id: String?): Friend? = groupMembers.firstOrNull { it.id == id }
 }
+
+/** 一条消息所在版本组的状态（用于左右切换与「x/y」展示）。 */
+data class MessageVersionInfo(
+    val groupId: String,
+    val activeMessageId: String,
+    val activeIndex: Int,
+    val total: Int,
+)
 
 @HiltViewModel
 class ChatViewModel @Inject constructor(
@@ -87,14 +111,21 @@ class ChatViewModel @Inject constructor(
     private val maintenanceRepository: MaintenanceRepository,
     private val userPreferences: com.aichat.app.data.datastore.SettingsStore,
     private val memoryRepository: MemoryRepository,
+    private val favoriteRepository: com.aichat.app.data.repository.FavoriteRepository,
     @AppSingleton private val generationManager: ChatGenerationManager,
     @ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     private val entryArg: String = savedStateHandle.get<String>("threadId").orEmpty()
+    private val entryMessageId: String? = savedStateHandle.get<String>("messageId")?.takeIf { it.isNotBlank() }
     private var threadId: String = ""
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
+
+    private val _scrollTargetMessageId = MutableStateFlow<String?>(null)
+    val scrollTargetMessageId: StateFlow<String?> = _scrollTargetMessageId.asStateFlow()
+
+    fun consumeScrollTarget() { _scrollTargetMessageId.value = null }
 
     /** 页面 ViewModel 被销毁时只取消观察者，不取消已提交到应用级作用域的生成任务。 */
     private val observers = mutableListOf<Job>()
@@ -116,8 +147,13 @@ class ChatViewModel @Inject constructor(
                     isGroup = isGroup,
                     friend = friend,
                     groupTitle = if (isGroup) thread?.title ?: "群聊" else null,
+                    thread = thread,
+                    input = thread?.draft.orEmpty(),
                 )
             }
+            // 草稿内存初值与已保存草稿一致，避免未编辑就清理已有草稿。
+            draftValue = thread?.draft.orEmpty()
+            lastPersistedDraft = draftValue
             chatRepository.markRead(resolvedThreadId)
             if (isGroup) {
                 launch {
@@ -130,7 +166,7 @@ class ChatViewModel @Inject constructor(
             }
             launch {
                 chatRepository.messages(resolvedThreadId).collect { list ->
-                    _state.update { it.copy(messages = list) }
+                    _state.update { it.copy(messages = list, versionsByGroup = buildVersions(list)) }
                 }
             }
             // 观察应用级生成任务：从其他页面返回/进程内重建后可恢复流式进度与生成状态。
@@ -138,7 +174,38 @@ class ChatViewModel @Inject constructor(
                 generationManager.active.map { it[resolvedThreadId] }
                     .collect { snapshot -> applyGenerationSnapshot(snapshot) }
             }
+            // 搜索跳转到具体消息：界面在消息加载后滚动到该消息并高亮。
+            if (entryMessageId != null) {
+                _scrollTargetMessageId.value = entryMessageId
+            }
+            // 话题列表：好友主私聊显示其话题；话题自身也刷新所属好友的话题列表。
+            launch {
+                val parentId = thread?.parentThreadId ?: if (thread?.kind != com.aichat.app.domain.model.ThreadKind.GROUP) resolvedThreadId else null
+                if (parentId != null && !isGroup) {
+                    _state.update { it.copy(topics = chatRepository.topics(parentId)) }
+                }
+            }
         }
+    }
+
+    /** 计算每个（回复组 + 发送者类型）的活跃版本与序号，供界面左右切换与「x/y」显示。 */
+    private fun buildVersions(list: List<Message>): Map<String, MessageVersionInfo> {
+        val groups = list.groupBy { "${it.replyGroupId ?: it.id}:${it.senderType.name}" }
+        val result = HashMap<String, MessageVersionInfo>()
+        groups.forEach { (key, group) ->
+            val sorted = group.sortedBy { it.variantIndex }
+            if (sorted.size <= 1) return@forEach
+            val active = sorted.firstOrNull { it.activeVersion } ?: sorted.first()
+            val index = sorted.indexOfFirst { it.id == active.id }
+            val groupId = active.replyGroupId ?: active.id
+            result[key] = MessageVersionInfo(
+                groupId = groupId,
+                activeMessageId = active.id,
+                activeIndex = index + 1,
+                total = sorted.size,
+            )
+        }
+        return result
     }
 
     private fun applyGenerationSnapshot(snapshot: GenerationSnapshot?) {
@@ -156,7 +223,27 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    fun onInputChange(value: String) = _state.update { it.copy(input = value, errorMessage = null) }
+    fun onInputChange(value: String) {
+        _state.update { it.copy(input = value, errorMessage = null) }
+        // 输入草稿防抖写入：不无意义地每字写库，这里只更新内存态，落库交给 persistDraft。
+        draftValue = value
+    }
+
+    private var draftValue: String = ""
+
+    /** 保存草稿（界面退出/页面销毁时调用）；只有草稿内容变化时才写库，空串清除草稿。 */
+    fun persistDraft() {
+        val target = threadId
+        if (target.isBlank()) return
+        val pending = draftValue
+        if (pending == lastPersistedDraft) return
+        lastPersistedDraft = pending
+        viewModelScope.launch {
+            runCatching { chatRepository.setDraft(target, pending.takeIf { it.isNotBlank() }) }
+        }
+    }
+
+    private var lastPersistedDraft: String = ""
 
     fun send() {
         if (_state.value.invalidThread) return
@@ -167,11 +254,16 @@ class ChatViewModel @Inject constructor(
         }
         val text = _state.value.input.trim()
         if (text.isEmpty() || threadId.isBlank()) return
+        val quoteId = _state.value.replyTo?.id
         val requestId = UUID.randomUUID().toString()
         // 同步原子占用发送资格：快速双击第二次直接返回；清空输入在占用成功之后。
         if (!generationManager.tryAcquire(GenerationSnapshot(requestId = requestId, threadId = threadId))) return
+        _state.update { it.copy(input = "", replyTo = null) }
+        draftValue = ""
+        lastPersistedDraft = ""
+        viewModelScope.launch { runCatching { chatRepository.setDraft(threadId, null) } }
         launchRequest(requestId) {
-            val appended = chatRepository.appendUserMessage(threadId, text)
+            val appended = chatRepository.appendUserMessage(threadId, text, quoteId)
             if (appended.isFailure) {
                 _state.update {
                     it.copy(isGenerating = false, errorMessage = appended.exceptionOrNull()?.message ?: "发送失败", input = text)
@@ -189,33 +281,191 @@ class ChatViewModel @Inject constructor(
 
     fun cancelEdit() = _state.update { it.copy(editingMessageId = null, input = "") }
 
+    /**
+     * 编辑用户消息（P1-02）：不删除后续历史，新建该用户消息的版本并触发回复；
+     * 旧版本与其后回复保留（可通过版本切换回看）。
+     */
     private fun submitEdit(messageId: String) {
         val text = _state.value.input.trim()
         if (text.isEmpty() || threadId.isBlank()) return
         val requestId = UUID.randomUUID().toString()
         if (!generationManager.tryAcquire(GenerationSnapshot(requestId = requestId, threadId = threadId))) return
         _state.update { it.copy(input = "", editingMessageId = null, errorMessage = null) }
+        draftValue = ""
+        lastPersistedDraft = ""
         launchRequest(requestId) {
-            chatRepository.updateUserMessage(messageId, text)
-            val all = chatRepository.listMessages(threadId)
-            val index = all.indexOfFirst { it.id == messageId }
-            if (index >= 0) all.drop(index + 1).forEach { chatRepository.deleteMessage(it.id, threadId) }
+            val original = messageDao.findById(messageId) ?: return@launchRequest false
+            chatRepository.createEditedUserVariant(threadId, original, text)
             true
         }
     }
 
-    /** 重新生成最后一条用户消息的回复：删除其后的所有消息后重新请求。 */
+    /** 重新生成最后一条用户消息的回复：保留原回答作为旧版本，新建变体后重新请求。 */
     fun regenerate() {
         if (threadId.isBlank() || _state.value.invalidThread) return
         val requestId = UUID.randomUUID().toString()
         if (!generationManager.tryAcquire(GenerationSnapshot(requestId = requestId, threadId = threadId))) return
         _state.update { it.copy(errorMessage = null) }
         launchRequest(requestId) {
-            val messages = chatRepository.listMessages(threadId)
-            val lastUserIndex = messages.indexOfLast { it.senderType == MessageSender.USER }
-            if (lastUserIndex < 0) return@launchRequest false
-            messages.drop(lastUserIndex + 1).forEach { chatRepository.deleteMessage(it.id, threadId) }
+            val target = chatRepository.prepareRegenerateVariant(threadId) ?: return@launchRequest false
+            pendingReplyGroupId = target.groupId
             true
+        }
+    }
+
+    private var pendingReplyGroupId: String? = null
+
+    /** 在回复组内左右切换版本（消息气泡上的切换按钮）。 */
+    fun switchVariant(messageId: String, direction: Int) {
+        if (_state.value.isGenerating) return
+        viewModelScope.launch {
+            val targetThread = threadId.ifBlank { return@launch }
+            if (chatRepository.switchVariant(messageId, direction, targetThread)) {
+                refreshFavorites()
+            }
+        }
+    }
+
+    fun setReplyTo(message: Message?) = _state.update { it.copy(replyTo = message) }
+
+    fun toggleFavorite(message: Message) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            val existing = favoriteRepository.isFavorite(message.id)
+            if (existing) {
+                favoriteRepository.removeByMessage(message.id)
+            } else {
+                val senderName = if (message.senderType == MessageSender.FRIEND) {
+                    if (_state.value.isGroup) _state.value.memberById(message.senderFriendId)?.name
+                    else _state.value.friend?.name
+                } else null
+                favoriteRepository.add(
+                    messageId = message.id,
+                    threadId = message.threadId,
+                    senderType = message.senderType.name,
+                    senderName = senderName,
+                    content = message.content,
+                )
+            }
+            refreshFavorites()
+        }
+    }
+
+    /** 刷新收藏映射（收藏页/气泡菜单打开时使用）。 */
+    fun refreshFavorites() {
+        viewModelScope.launch {
+            val all = favoriteRepository.all()
+            _state.update { it.copy(favoriteIds = all.associate { fav -> fav.messageId to fav.id }) }
+        }
+    }
+
+    // ---- 话题操作（P1-01） ----
+
+    fun createTopic(title: String = "新话题") {
+        val friendId = _state.value.friend?.id ?: return
+        viewModelScope.launch {
+            val parentId = _state.value.thread?.let { it.parentThreadId ?: it.id } ?: return@launch
+            chatRepository.createTopic(friendId, title)?.let { newId ->
+                val topics = chatRepository.topics(parentId)
+                _state.update { it.copy(topics = topics) }
+                _newTopicId.value = newId
+            }
+        }
+    }
+
+    private val _newTopicId = MutableStateFlow<String?>(null)
+    val newTopicId: StateFlow<String?> = _newTopicId.asStateFlow()
+    fun consumeNewTopic() { _newTopicId.value = null }
+
+    fun renameCurrentThread(title: String) {
+        if (threadId.isBlank() || title.isBlank()) return
+        viewModelScope.launch {
+            chatRepository.renameThread(threadId, title)
+            _state.update { it.copy(thread = it.thread?.copy(title = title.trim())) }
+        }
+    }
+
+    fun archiveCurrentTopic() {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            chatRepository.setArchived(threadId, true)
+            _state.update { it.copy(thread = it.thread?.copy(archived = true)) }
+        }
+    }
+
+    fun deleteCurrentTopic(onDone: () -> Unit) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            if (_state.value.thread?.isTopic == true) {
+                val parentId = _state.value.thread?.parentThreadId
+                chatRepository.deleteTopic(threadId)
+                if (parentId != null) {
+                    val topics = chatRepository.topics(parentId)
+                    _state.update { it.copy(topics = topics) }
+                }
+            }
+            onDone()
+        }
+    }
+
+    fun setShareMemories(share: Boolean) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            chatRepository.setShareMemories(threadId, share)
+            _state.update { it.copy(thread = it.thread?.copy(shareMemories = share)) }
+        }
+    }
+
+    // ---- 会话导出（P1-05） ----
+
+    private val _exportResult = MutableStateFlow<Pair<String, String>?>(null)
+    /** (建议文件名, 内容)；界面用 SAF 让用户保存。 */
+    val exportResult: StateFlow<Pair<String, String>?> = _exportResult.asStateFlow()
+
+    fun consumeExportResult() { _exportResult.value = null }
+
+    fun exportCurrentThread(format: com.aichat.app.domain.export.ChatExporter.Format) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            val thread = chatRepository.thread(threadId) ?: return@launch
+            val entities = chatRepository.listMessageEntities(threadId)
+            val exportable = com.aichat.app.domain.export.ChatExporter.exportableMessages(entities)
+            val members = if (_state.value.isGroup) {
+                _state.value.groupMembers.associate { it.id to it.name }
+            } else emptyMap()
+            val title = when {
+                _state.value.isGroup -> _state.value.groupTitle ?: "群聊"
+                _state.value.thread?.isTopic == true -> _state.value.thread?.title ?: "话题"
+                else -> _state.value.friend?.name ?: "聊天"
+            }
+            val userName = _state.value.let { userPreferences.currentUserName() ?: "用户" }
+            val content = com.aichat.app.domain.export.ChatExporter.export(
+                format = format,
+                title = title,
+                friendName = if (_state.value.isGroup) null else _state.value.friend?.name,
+                groupMembers = members,
+                messages = exportable,
+                userName = userName,
+            )
+            _exportResult.value = com.aichat.app.domain.export.ChatExporter.suggestedFileName(title, format) to content
+        }
+    }
+
+    // ---- 会话独立背景/强调色（P1-04，null = 跟随全局） ----
+
+    fun setThreadBackground(ref: String?) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            chatRepository.setBackgroundRef(threadId, ref?.takeIf { it.isNotBlank() })
+            _state.update { it.copy(thread = it.thread?.copy(backgroundRef = ref?.takeIf { it.isNotBlank() })) }
+        }
+    }
+
+    fun setThreadAccent(color: Int?) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            chatRepository.setAccentColor(threadId, color)
+            _state.update { it.copy(thread = it.thread?.copy(accentColor = color)) }
         }
     }
 
@@ -273,20 +523,23 @@ class ChatViewModel @Inject constructor(
             _state.update { it.copy(errorMessage = "没有可回复的用户消息") }
             return
         }
+        val lastUser = effectiveHistory[lastUserIndex]
         val context = buildPrivateContext(
             friend = friend,
             ready = ready,
             historyBeforeUser = effectiveHistory.subList(0, lastUserIndex),
-            userMessage = effectiveHistory[lastUserIndex].content,
+            userMessage = lastUser.content,
             summary = if (cursorForContext != null) thread?.summary else null,
             summaryCursor = cursorForContext,
             friendMemoryId = friend.id,
+            shareMemories = thread?.shareMemories ?: true,
         )
         streamOne(
             requestId = requestId,
             speaker = friend,
             ready = ready,
             messages = context,
+            replyGroupId = lastUser.replyGroupId ?: lastUser.id,
         )
         if (_state.value.errorMessage == null) launchMaintenance(threadId)
     }
@@ -299,10 +552,12 @@ class ChatViewModel @Inject constructor(
         summary: String?,
         summaryCursor: String?,
         friendMemoryId: String,
+        shareMemories: Boolean = true,
     ): List<ChatMessage> {
         val config = chatRepository.modelConfig(ready.providerId, ready.model)
         val budget = ModelConfig.requestBudget(config)
-        val memories = recallMemories(friendMemoryId, userMessage, ready)
+        // 话题可选择不共享好友记忆（仅保留全局记忆）；主私聊默认共享。
+        val memories = if (shareMemories) recallMemories(friendMemoryId, userMessage, ready) else emptyList()
         return ContextBuilder.buildPrivate(
             friend = friend,
             history = historyBeforeUser,
@@ -395,8 +650,11 @@ class ChatViewModel @Inject constructor(
         speaker: Friend,
         ready: ChatRepository.RuntimeResolution.Ready,
         messages: List<ChatMessage>,
+        replyGroupId: String? = null,
     ) {
-        val pending = chatRepository.createPendingAssistant(threadId, speaker.id, ready.model, requestId)
+        // 重新生成时优先使用准备阶段指定的回复组；否则按会话最新用户消息分组。
+        val groupId = replyGroupId ?: pendingReplyGroupId.also { pendingReplyGroupId = null }
+        val pending = chatRepository.createPendingAssistant(threadId, speaker.id, ready.model, requestId, groupId)
         if (pending == null) {
             _state.update { it.copy(errorMessage = "会话不存在，无法发送消息") }
             return

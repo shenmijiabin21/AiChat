@@ -79,6 +79,11 @@ class FriendRepository @Inject constructor(
         maxTokens: Int?,
         providerId: String?,
         model: String?,
+        callUser: String? = null,
+        callSelf: String? = null,
+        speakingStyle: String? = null,
+        replyLength: String? = null,
+        backgroundStory: String? = null,
     ): Friend {
         val existing = id?.let { friendDao.findById(it) }
         val now = System.currentTimeMillis()
@@ -98,6 +103,11 @@ class FriendRepository @Inject constructor(
             isBuiltin = existing?.isBuiltin ?: false,
             createdAt = existing?.createdAt ?: now,
             updatedAt = now,
+            callUser = callUser?.trim()?.takeIf { it.isNotBlank() },
+            callSelf = callSelf?.trim()?.takeIf { it.isNotBlank() },
+            speakingStyle = speakingStyle?.trim()?.takeIf { it.isNotBlank() },
+            replyLength = replyLength?.trim()?.takeIf { it.isNotBlank() },
+            backgroundStory = backgroundStory?.trim()?.takeIf { it.isNotBlank() },
         )
         friendDao.upsert(entity)
         val threadId = ensurePrivateThread(entity)
@@ -116,6 +126,82 @@ class FriendRepository @Inject constructor(
             threadDao.updateLastMessage(threadId, greeting.trim(), now, incrementUnread = false)
         }
         return entity.toDomain()
+    }
+
+    /**
+     * 克隆好友：复制全部人设/模型参数/开场白/可视化字段，生成新的好友 id 与私聊线程；
+     * 不复制聊天记录与记忆（用户可随后自行决定）。
+     */
+    suspend fun clone(sourceId: String, newName: String? = null): Friend? {
+        val source = friendDao.findById(sourceId) ?: return null
+        val now = System.currentTimeMillis()
+        val entity = source.copy(
+            id = UUID.randomUUID().toString(),
+            name = newName?.trim()?.takeIf { it.isNotBlank() } ?: "${source.name} 副本",
+            isBuiltin = false,
+            createdAt = now,
+            updatedAt = now,
+        )
+        return save(entity = entity)
+    }
+
+    private suspend fun save(entity: FriendEntity): Friend {
+        friendDao.upsert(entity)
+        val threadId = ensurePrivateThread(entity)
+        if (entity.greeting.isNotBlank()) {
+            messageDao.upsert(
+                com.aichat.app.data.local.MessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    threadId = threadId,
+                    senderType = MessageSender.FRIEND.name,
+                    senderFriendId = entity.id,
+                    content = entity.greeting,
+                    status = MessageStatus.COMPLETE.name,
+                    createdAt = System.currentTimeMillis(),
+                )
+            )
+        }
+        return entity.toDomain()
+    }
+
+    /**
+     * 导出单个好友配置为 JSON（不含 API Key 与私密聊天/记忆）。
+     */
+    suspend fun exportConfig(id: String): String? {
+        val friend = friendDao.findById(id) ?: return null
+        val dto = FriendConfigExport.fromEntity(friend)
+        return FriendConfigCodec.encode(dto)
+    }
+
+    /**
+     * 导入好友配置：总是创建新好友（不改动已有好友），返回导入后的 Friend；解析失败返回 null。
+     */
+    suspend fun importConfig(raw: String): Friend? {
+        val dto = FriendConfigCodec.decode(raw) ?: return null
+        val now = System.currentTimeMillis()
+        val entity = FriendEntity(
+            id = UUID.randomUUID().toString(),
+            name = dto.name.trim().ifBlank { "导入的好友" },
+            avatar = dto.avatar.trim().ifBlank { "🙂" },
+            signature = dto.signature,
+            status = dto.status.ifBlank { "online" },
+            systemPrompt = dto.systemPrompt,
+            greeting = dto.greeting,
+            temperature = dto.temperature,
+            topP = dto.topP,
+            maxTokens = dto.maxTokens,
+            providerId = null,
+            model = dto.model,
+            isBuiltin = false,
+            createdAt = now,
+            updatedAt = now,
+            callUser = dto.callUser,
+            callSelf = dto.callSelf,
+            speakingStyle = dto.speakingStyle,
+            replyLength = dto.replyLength,
+            backgroundStory = dto.backgroundStory,
+        )
+        return save(entity)
     }
 
     /** 确保好友存在一个私聊线程，返回线程 id。 */

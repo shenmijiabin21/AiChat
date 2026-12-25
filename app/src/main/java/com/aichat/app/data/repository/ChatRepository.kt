@@ -10,6 +10,7 @@ import com.aichat.app.data.local.TransactionRunner
 import com.aichat.app.data.remote.LlmGateway
 import com.aichat.app.data.remote.ProviderRuntime
 import com.aichat.app.data.remote.RemoteResult
+import com.aichat.app.domain.chat.MessageVersioning
 import com.aichat.app.domain.model.ChatRequest
 import com.aichat.app.domain.model.ChatThread
 import com.aichat.app.domain.model.Friend
@@ -32,6 +33,7 @@ class ChatRepository @Inject constructor(
     private val providerRepository: ProviderRepository,
     private val llmGateway: LlmGateway,
     private val modelConfigDao: ModelConfigDao,
+    private val favoriteDao: com.aichat.app.data.local.FavoriteDao = com.aichat.app.data.local.FavoriteDaoStub,
     private val tx: TransactionRunner,
 ) {
     val threads: Flow<List<ChatThread>> = threadDao.observeAll().map { list -> list.map { it.toDomain() } }
@@ -66,10 +68,86 @@ class ChatRepository @Inject constructor(
             lastMessagePreview = null,
             lastMessageAt = now,
             createdAt = now,
+            kind = com.aichat.app.domain.model.ThreadKind.PRIMARY,
+            updatedAt = now,
         )
         threadDao.upsert(thread)
         thread.id
     }
+
+    // ---- 话题（P1-01） ----
+
+    /** 为好友创建独立话题：拥有单独历史、摘要与草稿；默认共享好友记忆。 */
+    suspend fun createTopic(friendId: String, title: String = "新话题"): String? = tx.run {
+        val parent = threadDao.findPrivateByFriend(friendId) ?: return@run null
+        val now = System.currentTimeMillis()
+        val entity = ThreadEntity(
+            id = UUID.randomUUID().toString(),
+            type = "PRIVATE",
+            friendId = friendId,
+            title = title.trim().ifBlank { "新话题" },
+            lastMessagePreview = null,
+            lastMessageAt = now,
+            createdAt = now,
+            kind = com.aichat.app.domain.model.ThreadKind.TOPIC,
+            parentThreadId = parent.id,
+            shareMemories = true,
+            updatedAt = now,
+        )
+        threadDao.upsert(entity)
+        entity.id
+    }
+
+    suspend fun topics(parentThreadId: String, includeArchived: Boolean = true): List<ChatThread> =
+        threadDao.listTopicsIncludingArchived(parentThreadId).map { it.toDomain() }
+
+    suspend fun renameThread(threadId: String, title: String) {
+        val clean = title.trim()
+        if (clean.isNotBlank()) threadDao.setTitle(threadId, clean)
+    }
+
+    suspend fun setArchived(threadId: String, archived: Boolean) = threadDao.setArchived(threadId, archived)
+
+    suspend fun setShareMemories(threadId: String, share: Boolean) = threadDao.setShareMemories(threadId, share)
+
+    suspend fun setDraft(threadId: String, draft: String?) =
+        threadDao.setDraft(threadId, draft?.takeIf { it.isNotEmpty() })
+
+    suspend fun draft(threadId: String): String? = threadDao.findById(threadId)?.draft
+
+    suspend fun setBackgroundRef(threadId: String, ref: String?) = threadDao.setBackgroundRef(threadId, ref)
+
+    suspend fun setAccentColor(threadId: String, color: Int?) = threadDao.setAccentColor(threadId, color)
+
+    /** 删除话题：清空其消息、收藏与话题本身（主私聊与群聊不走此路径）。 */
+    suspend fun deleteTopic(threadId: String) = tx.run {
+        val thread = threadDao.findById(threadId) ?: return@run
+        if (thread.kind != com.aichat.app.domain.model.ThreadKind.TOPIC) return@run
+        messageDao.deleteByThread(threadId)
+        favoriteDao.deleteByThread(threadId)
+        threadDao.delete(threadId)
+    }
+
+    /**
+     * 好友被删时清理其全部私聊线程与话题（主私聊 + TOPIC）的消息/收藏；
+     * 返回被清理的线程 id 列表，便于调用方清理各自独立背景等资源。
+     */
+    suspend fun deleteFriendThreads(friendId: String): List<String> = tx.run {
+        val threads = threadDao.listByFriend(friendId)
+        threads.forEach { thread ->
+            messageDao.deleteByThread(thread.id)
+            favoriteDao.deleteByThread(thread.id)
+            threadDao.delete(thread.id)
+        }
+        threads.map { it.id }
+    }
+
+    /** 长会话分页：取 beforeRowid（null 表示最新）之前的一页消息，按时间升序返回。 */
+    suspend fun pageMessages(threadId: String, beforeRowId: Long?, limit: Int = 40): List<Message> =
+        messageDao.listPageBefore(threadId, beforeRowId, limit).map { it.toDomain() }
+
+    /** 消息的 rowid（用于分页游标与定位跳转）；不存在返回 null。 */
+    suspend fun rowIdOf(messageId: String): Long? = messageDao.rowIdOf(messageId)
 
     suspend fun listMessages(threadId: String): List<Message> = messageDao.listByThread(threadId).map { it.toDomain() }
 
@@ -85,9 +163,11 @@ class ChatRepository @Inject constructor(
      * 调用方应作废旧摘要后按无游标重建上下文。
      */
     suspend fun contextHistory(threadId: String, cursorId: String?, limit: Int): List<MessageEntity>? {
-        if (cursorId == null) return messageDao.listRecentByThread(threadId, limit)
+        if (cursorId == null) {
+            return MessageVersioning.activeMessages(messageDao.listRecentByThread(threadId, limit))
+        }
         if (messageDao.existsInThread(cursorId, threadId) == 0) return null
-        return messageDao.listAfterCursor(threadId, cursorId).takeLast(limit)
+        return MessageVersioning.activeMessages(messageDao.listAfterCursor(threadId, cursorId)).takeLast(limit)
     }
 
     suspend fun summary(threadId: String): String? = threadDao.findById(threadId)?.summary
@@ -103,13 +183,18 @@ class ChatRepository @Inject constructor(
     suspend fun setSummaryModel(threadId: String, providerId: String?, model: String?) =
         threadDao.setSummaryModel(threadId, providerId, model)
 
-    /** 追加用户消息：校验会话存在；同一事务内写消息并更新预览/已读。 */
-    suspend fun appendUserMessage(threadId: String, content: String): Result<Message> = tx.run {
+    /** 追加用户消息：校验会话存在；同一事务内写消息并更新预览/已读。用户消息自成版本组。 */
+    suspend fun appendUserMessage(
+        threadId: String,
+        content: String,
+        quoteMessageId: String? = null,
+    ): Result<Message> = tx.run {
         val thread = threadDao.findById(threadId)
             ?: return@run Result.failure(IllegalStateException("会话不存在：$threadId"))
         val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
         val entity = MessageEntity(
-            id = UUID.randomUUID().toString(),
+            id = id,
             threadId = threadId,
             senderType = MessageSender.USER.name,
             senderFriendId = null,
@@ -117,6 +202,10 @@ class ChatRepository @Inject constructor(
             status = MessageStatus.COMPLETE.name,
             createdAt = now,
             updatedAt = now,
+            replyGroupId = MessageVersioning.groupIdForUserMessage(id),
+            variantIndex = 0,
+            activeVersion = true,
+            quoteMessageId = quoteMessageId,
         )
         messageDao.upsert(entity)
         threadDao.updatePreviewAndUnread(threadId, content.take(PreviewPolicy.PREVIEW_LENGTH), now, incrementUnread = false)
@@ -129,11 +218,18 @@ class ChatRepository @Inject constructor(
         friendId: String,
         model: String?,
         requestId: String? = null,
+        replyGroupId: String? = null,
     ): Message? = tx.run {
         if (threadDao.findById(threadId) == null) return@run null
         val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val groupId = replyGroupId ?: latestUserGroupId(threadId) ?: id
+        val existingVariants = messageDao.listGroupBySender(groupId, MessageSender.FRIEND.name)
+        val nextIndex = MessageVersioning.nextVariantIndex(existingVariants)
+        // 同组已有回复：新回复成为活跃版本，旧回复保留但不再进入上下文；没有回复时直接活跃。
+        if (existingVariants.isNotEmpty()) messageDao.setActiveVariant(groupId, id)
         val entity = MessageEntity(
-            id = UUID.randomUUID().toString(),
+            id = id,
             threadId = threadId,
             senderType = MessageSender.FRIEND.name,
             senderFriendId = friendId,
@@ -143,9 +239,94 @@ class ChatRepository @Inject constructor(
             createdAt = now,
             requestId = requestId,
             updatedAt = now,
+            replyGroupId = groupId,
+            variantIndex = nextIndex,
+            activeVersion = true,
         )
         messageDao.upsert(entity)
         entity.toDomain()
+    }
+
+    /** 当前会话最后一条用户消息所属的回复组（`createPendingAssistant` 未显式指定时使用）。 */
+    private suspend fun latestUserGroupId(threadId: String): String? =
+        messageDao.listByThread(threadId).lastOrNull { it.senderType == MessageSender.USER.name }
+            ?.let { it.replyGroupId ?: it.id }
+
+    /**
+     * 编辑用户消息（P1-02 分支模型）：不删除后续历史，而是新建该用户消息的一个新版本并设为活跃；
+     * 旧版本及其后续回复保留，可切换回看。新版本成为最新一轮，随后由调用方触发重新生成回复。
+     */
+    suspend fun createEditedUserVariant(threadId: String, original: MessageEntity, content: String): Message = tx.run {
+        val groupId = original.replyGroupId ?: original.id
+        val group = messageDao.listGroupBySender(groupId, MessageSender.USER.name)
+        val nextIndex = MessageVersioning.nextVariantIndex(group)
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val variant = original.copy(
+            id = id,
+            content = content,
+            createdAt = now,
+            updatedAt = now,
+            status = MessageStatus.COMPLETE.name,
+            replyGroupId = groupId,
+            variantIndex = nextIndex,
+            activeVersion = true,
+        )
+        messageDao.upsert(variant)
+        messageDao.setActiveVariant(groupId, id)
+        // 旧版本（及其后续回复）被新分支取代后不再进入上下文；保留在库中供切换查看。
+        if (messageDao.existsInThread(groupId, threadId) > 0) {
+            val cursor = threadDao.findById(threadId)?.compressedUpToMessageId
+            if (messageDao.isInCompressedRange(threadId, groupId, cursor) > 0) threadDao.clearSummary(threadId)
+        }
+        rebuildPreview(threadId)
+        variant.toDomain()
+    }
+
+    /**
+     * 重新生成时保留原回答：为同一回复组新建一个活跃版本（原回答保留为旧版本），
+     * 返回新变体序号。调用方随后用 createPendingAssistant(..., replyGroupId) 写入新回复。
+     */
+    suspend fun prepareRegenerateVariant(threadId: String): RegenerateTarget? = tx.run {
+        val messages = messageDao.listByThread(threadId)
+        val active = MessageVersioning.activeMessages(messages)
+        val lastUser = active.lastOrNull { it.senderType == MessageSender.USER.name } ?: return@run null
+        val groupId = lastUser.replyGroupId ?: lastUser.id
+        val cursor = threadDao.findById(threadId)?.compressedUpToMessageId
+        if (messageDao.isInCompressedRange(threadId, groupId, cursor) > 0) threadDao.clearSummary(threadId)
+        RegenerateTarget(groupId = groupId, userMessage = lastUser)
+    }
+
+    data class RegenerateTarget(val groupId: String, val userMessage: MessageEntity)
+
+    /** 切换回复组内的活跃版本（左右切换）；只在同一发送者类型的版本之间切换。返回是否成功。 */
+    suspend fun switchVariant(messageId: String, direction: Int, threadId: String): Boolean = tx.run {
+        val current = messageDao.findById(messageId) ?: return@run false
+        val groupId = current.replyGroupId ?: current.id
+        val group = messageDao.listGroupBySender(groupId, current.senderType)
+        val target = MessageVersioning.neighborVariant(group, messageId, direction) ?: return@run false
+        messageDao.setActiveVariant(groupId, target.id)
+        // 版本切换可能改变摘要覆盖范围内的内容，保守作废旧摘要。
+        val cursor = threadDao.findById(threadId)?.compressedUpToMessageId
+        if (cursor != null && messageDao.isInCompressedRange(threadId, target.id, cursor) > 0) {
+            threadDao.clearSummary(threadId)
+        }
+        rebuildPreview(threadId)
+        true
+    }
+
+    suspend fun activeVariantCount(messageId: String): Int {
+        val message = messageDao.findById(messageId) ?: return 0
+        val groupId = message.replyGroupId ?: message.id
+        return messageDao.listGroupBySender(groupId, message.senderType).size
+    }
+
+    /** 以消息为中心取出所在版本组（同发送者类型）与位置，用于版本切换与控制显示。 */
+    suspend fun variantPosition(messageId: String): Pair<Int, Int>? {
+        val message = messageDao.findById(messageId) ?: return null
+        val group = messageDao.listGroupBySender(message.replyGroupId ?: message.id, message.senderType)
+        val index = group.indexOfFirst { it.id == messageId }
+        return if (index < 0) null else (index + 1) to group.size
     }
 
     /**
@@ -421,6 +602,9 @@ class ChatRepository @Inject constructor(
         pinned = pinned, muted = muted, unreadCount = unreadCount,
         summary = summary, compressedUpToMessageId = compressedUpToMessageId, createdAt = createdAt,
         summaryProviderId = summaryProviderId, summaryModel = summaryModel,
+        kind = kind, parentThreadId = parentThreadId, archived = archived,
+        shareMemories = shareMemories, draft = draft, backgroundRef = backgroundRef,
+        accentColor = accentColor, updatedAt = updatedAt,
     )
 
     private fun MessageEntity.toDomain() = Message(
@@ -430,6 +614,8 @@ class ChatRepository @Inject constructor(
         status = MessageStatus.fromName(status), model = model, errorMessage = errorMessage,
         promptTokens = promptTokens, completionTokens = completionTokens, createdAt = createdAt,
         requestId = requestId, updatedAt = updatedAt,
+        replyGroupId = replyGroupId, variantIndex = variantIndex,
+        activeVersion = activeVersion, quoteMessageId = quoteMessageId,
     )
 
     private fun com.aichat.app.data.local.ModelConfigEntity.toDomain() = ModelConfig(

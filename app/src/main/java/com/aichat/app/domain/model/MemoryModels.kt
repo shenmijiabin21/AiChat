@@ -11,6 +11,11 @@ enum class MemorySource(val label: String) {
     }
 }
 
+enum class MemoryScope(val label: String) {
+    FRIEND("好友独立"),
+    GLOBAL("全局"),
+}
+
 data class Memory(
     val id: String,
     val friendId: String,
@@ -23,4 +28,5 @@ data class Memory(
     val importance: Int = 3,
     val lastUsedAt: Long? = null,
     val useCount: Int = 0,
+    val scope: MemoryScope = MemoryScope.FRIEND,
 )

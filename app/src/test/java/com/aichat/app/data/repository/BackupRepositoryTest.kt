@@ -42,19 +42,33 @@ class BackupRepositoryTest {
         override suspend fun listAll(): List<ThreadEntity> = items.values.toList()
         override suspend fun findPrivateByFriend(friendId: String): ThreadEntity? =
             items.values.firstOrNull { it.friendId == friendId && it.type == "PRIVATE" }
+        override suspend fun listByFriend(friendId: String): List<ThreadEntity> =
+            items.values.filter { it.friendId == friendId }.sortedByDescending { it.updatedAt }
+        override suspend fun listTopics(parentThreadId: String): List<ThreadEntity> =
+            items.values.filter { it.parentThreadId == parentThreadId && !it.archived }
+        override suspend fun listTopicsIncludingArchived(parentThreadId: String): List<ThreadEntity> =
+            items.values.filter { it.parentThreadId == parentThreadId }
         override suspend fun findById(id: String): ThreadEntity? = items[id]
         override suspend fun upsert(entity: ThreadEntity) { items[entity.id] = entity }
         override suspend fun updateLastMessage(threadId: String, preview: String, at: Long, incrementUnread: Boolean) {}
         override suspend fun updatePreviewAndUnread(threadId: String, preview: String, at: Long, incrementUnread: Boolean) {}
         override suspend fun markRead(threadId: String) {}
-        override suspend fun setPinned(threadId: String, pinned: Boolean) {}
-        override suspend fun setMuted(threadId: String, muted: Boolean) {}
-        override suspend fun setTitle(threadId: String, title: String) {}
+        override suspend fun setPinned(threadId: String, pinned: Boolean, now: Long) {}
+        override suspend fun setMuted(threadId: String, muted: Boolean, now: Long) {}
+        override suspend fun setTitle(threadId: String, title: String, now: Long) {}
         override suspend fun setSummary(threadId: String, summary: String) {}
         override suspend fun setSummaryWithCursor(threadId: String, summary: String, cursor: String?) {}
         override suspend fun setSummaryModel(threadId: String, providerId: String?, model: String?) {}
         override suspend fun clearSummary(threadId: String) {}
+        override suspend fun setArchived(threadId: String, archived: Boolean, now: Long) {}
+        override suspend fun setDraft(threadId: String, draft: String?) {}
+        override suspend fun setShareMemories(threadId: String, share: Boolean) {}
+        override suspend fun setBackgroundRef(threadId: String, ref: String?) {}
+        override suspend fun setAccentColor(threadId: String, color: Int?) {}
         override suspend fun delete(threadId: String) { items.remove(threadId) }
+        override suspend fun deleteTopics(parentThreadId: String) {
+            items.values.removeAll { it.parentThreadId == parentThreadId }
+        }
     }
 
     private class FakeMessageDao : MessageDao {
@@ -123,6 +137,31 @@ class BackupRepositoryTest {
         }
         override suspend fun listStreaming(threadId: String): List<MessageEntity> =
             items.values.filter { it.threadId == threadId && it.status == "STREAMING" }
+        override suspend fun listPageBefore(threadId: String, beforeRowid: Long?, limit: Int): List<MessageEntity> =
+            items.values.filter { it.threadId == threadId }.takeLast(limit)
+        override suspend fun rowIdOf(id: String): Long? =
+            items.keys.toList().indexOf(id).takeIf { it >= 0 }?.toLong()
+        override suspend fun listGroup(groupId: String): List<MessageEntity> =
+            items.values.filter { (it.replyGroupId ?: it.id) == groupId }.sortedBy { it.variantIndex }
+        override suspend fun listGroupBySender(groupId: String, senderType: String): List<MessageEntity> =
+            items.values.filter { (it.replyGroupId ?: it.id) == groupId && it.senderType == senderType }
+                .sortedBy { it.variantIndex }
+        override suspend fun setActiveVariant(groupId: String, activeId: String) {
+            items.keys.toList().forEach { id ->
+                val m = items.getValue(id)
+                if ((m.replyGroupId ?: m.id) == groupId) {
+                    items[id] = m.copy(activeVersion = id == activeId)
+                }
+            }
+        }
+        override suspend fun setVariantIndex(id: String, index: Int) {
+            items[id]?.let { items[id] = it.copy(variantIndex = index) }
+        }
+        override suspend fun search(
+            query: String, escaped: String, threadId: String?, fromTime: Long?, toTime: Long?,
+            limit: Int, offset: Int,
+        ): List<com.aichat.app.data.local.MessageSearchRow> = emptyList()
+        override suspend fun searchCount(escaped: String, threadId: String?, fromTime: Long?, toTime: Long?): Int = 0
         override suspend fun upsert(entity: MessageEntity) { items[entity.id] = entity }
         override suspend fun delete(id: String) { items.remove(id) }
         override suspend fun deleteByThread(threadId: String) { items.values.removeAll { it.threadId == threadId } }
@@ -141,19 +180,38 @@ class BackupRepositoryTest {
     private class FakeMemoryDao : MemoryDao {
         val items = LinkedHashMap<String, MemoryEntity>()
         override fun observeAll(): Flow<List<MemoryEntity>> = flowOf(items.values.toList())
-        override fun observeByFriend(friendId: String): Flow<List<MemoryEntity>> = flowOf(items.values.filter { it.friendId == friendId })
+        override fun observeGlobal(): Flow<List<MemoryEntity>> = flowOf(items.values.filter { it.scope == "GLOBAL" })
+        override fun observeByFriend(friendId: String): Flow<List<MemoryEntity>> =
+            flowOf(items.values.filter { it.friendId == friendId && it.scope == "FRIEND" })
         override suspend fun listAll(): List<MemoryEntity> = items.values.toList()
+        override suspend fun listEnabledForFriend(friendId: String): List<MemoryEntity> =
+            items.values.filter { it.enabled && (it.scope == "GLOBAL" || (it.friendId == friendId && it.scope == "FRIEND")) }
         override suspend fun listEnabledByFriend(friendId: String): List<MemoryEntity> =
             items.values.filter { it.friendId == friendId && it.enabled }
         override suspend fun findById(id: String): MemoryEntity? = items[id]
-        override suspend fun findByContent(friendId: String, content: String): MemoryEntity? =
-            items.values.firstOrNull { it.friendId == friendId && it.content == content }
+        override suspend fun findByContent(friendId: String, content: String, scope: String): MemoryEntity? =
+            items.values.firstOrNull { it.friendId == friendId && it.content == content && it.scope == scope }
         override suspend fun upsert(entity: MemoryEntity) { items[entity.id] = entity }
         override suspend fun markUsed(ids: List<String>, usedAt: Long) {
             ids.forEach { id -> items[id]?.let { items[id] = it.copy(lastUsedAt = usedAt, useCount = it.useCount + 1) } }
         }
         override suspend fun delete(id: String) { items.remove(id) }
-        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.friendId == friendId } }
+        override suspend fun deleteByFriend(friendId: String) {
+            items.values.removeAll { it.friendId == friendId && it.scope == "FRIEND" }
+        }
+    }
+
+    private class FakeFavoriteDao : com.aichat.app.data.local.FavoriteDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.FavoriteEntity>()
+        override fun observeAll(): Flow<List<com.aichat.app.data.local.FavoriteEntity>> = flowOf(items.values.toList())
+        override suspend fun listAll(): List<com.aichat.app.data.local.FavoriteEntity> = items.values.toList()
+        override suspend fun findByMessage(messageId: String): com.aichat.app.data.local.FavoriteEntity? =
+            items.values.firstOrNull { it.messageId == messageId }
+        override suspend fun findById(id: String): com.aichat.app.data.local.FavoriteEntity? = items[id]
+        override suspend fun upsert(entity: com.aichat.app.data.local.FavoriteEntity) { items[entity.id] = entity }
+        override suspend fun delete(id: String) { items.remove(id) }
+        override suspend fun deleteByMessage(messageId: String) { items.values.removeAll { it.messageId == messageId } }
+        override suspend fun deleteByThread(threadId: String) { items.values.removeAll { it.threadId == threadId } }
     }
 
     private class FakeGroupMemberDao : GroupMemberDao {
@@ -191,8 +249,9 @@ class BackupRepositoryTest {
     private val memories = FakeMemoryDao()
     private val groups = FakeGroupMemberDao()
     private val modelConfigs = FakeModelConfigDao()
+    private val favorites = FakeFavoriteDao()
     private val repository = BackupRepository(
-        friends, threads, messages, providers, memories, groups, modelConfigs, DirectTransactionRunner,
+        friends, threads, messages, providers, memories, groups, modelConfigs, favorites, DirectTransactionRunner,
     )
 
     private fun newRepository(
@@ -203,10 +262,11 @@ class BackupRepositoryTest {
         memories: FakeMemoryDao = FakeMemoryDao(),
         groups: FakeGroupMemberDao = FakeGroupMemberDao(),
         modelConfigs: FakeModelConfigDao = FakeModelConfigDao(),
+        favorites: FakeFavoriteDao = FakeFavoriteDao(),
         mediaStore: BackupMediaStore? = null,
         avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
     ) = BackupRepository(
-        friends, threads, messages, providers, memories, groups, modelConfigs, DirectTransactionRunner,
+        friends, threads, messages, providers, memories, groups, modelConfigs, favorites, DirectTransactionRunner,
         mediaStore = mediaStore, avatarChecker = avatarChecker,
     )
 
@@ -403,7 +463,7 @@ class BackupRepositoryTest {
         val targetFriends = FakeFriendDao()
         val target = BackupRepository(
             targetFriends, FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(),
-            FakeGroupMemberDao(), FakeModelConfigDao(), failingTx,
+            FakeGroupMemberDao(), FakeModelConfigDao(), FakeFavoriteDao(), failingTx,
         )
         val result = target.importJson(json)
         assertTrue(result is BackupResult.Failure)

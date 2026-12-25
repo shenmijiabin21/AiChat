@@ -20,4 +20,9 @@ internal fun FriendEntity.toDomain() = Friend(
     isBuiltin = isBuiltin,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    callUser = callUser,
+    callSelf = callSelf,
+    speakingStyle = speakingStyle,
+    replyLength = replyLength,
+    backgroundStory = backgroundStory,
 )

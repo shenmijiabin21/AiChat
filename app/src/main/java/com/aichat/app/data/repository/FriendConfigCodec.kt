@@ -1,0 +1,65 @@
+package com.aichat.app.data.repository
+
+import com.aichat.app.data.local.FriendEntity
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/** 单个好友配置导出格式：只含角色设定与参数，不含 API Key、聊天记录与记忆。 */
+@Serializable
+data class FriendConfigExport(
+    val schemaVersion: Int = 1,
+    val name: String,
+    val avatar: String = "🙂",
+    val signature: String = "",
+    val status: String = "online",
+    val systemPrompt: String = "",
+    val greeting: String = "",
+    val temperature: Float? = null,
+    val topP: Float? = null,
+    val maxTokens: Int? = null,
+    val model: String? = null,
+    val callUser: String? = null,
+    val callSelf: String? = null,
+    val speakingStyle: String? = null,
+    val replyLength: String? = null,
+    val backgroundStory: String? = null,
+) {
+    companion object {
+        fun fromEntity(entity: FriendEntity): FriendConfigExport = FriendConfigExport(
+            name = entity.name,
+            avatar = entity.avatar,
+            signature = entity.signature,
+            status = entity.status,
+            systemPrompt = entity.systemPrompt,
+            greeting = entity.greeting,
+            temperature = entity.temperature,
+            topP = entity.topP,
+            maxTokens = entity.maxTokens,
+            model = entity.model,
+            callUser = entity.callUser,
+            callSelf = entity.callSelf,
+            speakingStyle = entity.speakingStyle,
+            replyLength = entity.replyLength,
+            backgroundStory = entity.backgroundStory,
+        )
+    }
+}
+
+object FriendConfigCodec {
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    fun encode(dto: FriendConfigExport): String = json.encodeToString(dto)
+
+    /** 解析好友配置；格式不合法或版本过新时返回 null。 */
+    fun decode(raw: String): FriendConfigExport? = runCatching {
+        json.decodeFromString<FriendConfigExport>(raw)
+    }.getOrNull()?.takeIf { it.schemaVersion <= CURRENT_SCHEMA_VERSION && it.name.isNotBlank() }
+
+    private const val CURRENT_SCHEMA_VERSION = 1
+}

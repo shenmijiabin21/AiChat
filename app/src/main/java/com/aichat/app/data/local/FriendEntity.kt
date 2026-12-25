@@ -20,4 +20,10 @@ data class FriendEntity(
     val isBuiltin: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
+    /** 可视化人设字段（由 PromptBuilder 组合，下列留空则退回 systemPrompt）。 */
+    val callUser: String? = null,
+    val callSelf: String? = null,
+    val speakingStyle: String? = null,
+    val replyLength: String? = null,
+    val backgroundStory: String? = null,
 )

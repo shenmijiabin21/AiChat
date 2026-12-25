@@ -93,5 +93,68 @@ object Migrations {
         }
     }
 
-    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+    /**
+     * 7（v0.3.0）：话题/归档/草稿/独立主题、消息版本与引用、收藏表、
+     * 好友可视化人设字段、记忆作用域。
+     * 现有私聊会话默认升级为 kind=PRIMARY；若同一好友存在多条私聊，
+     * 最早创建者设为 PRIMARY（其 id 写入 parentThreadId），其余升级为独立 TOPIC，不删除历史。
+     */
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'PRIMARY'")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `parentThreadId` TEXT")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `archived` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `shareMemories` INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `draft` TEXT")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `backgroundRef` TEXT")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `accentColor` INTEGER")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE `threads` SET `updatedAt` = `lastMessageAt` WHERE `updatedAt` = 0")
+            // 群聊统一归为 GROUP；非私聊/群聊保持默认。
+            db.execSQL("UPDATE `threads` SET `kind` = 'GROUP' WHERE `type` = 'GROUP'")
+
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `replyGroupId` TEXT")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `variantIndex` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `activeVersion` INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `quoteMessageId` TEXT")
+            // 既有消息：用户消息各自成组；AI 回复归到其前一条用户消息（若存在）。
+            db.execSQL("UPDATE `messages` SET `replyGroupId` = `id` WHERE `senderType` = 'USER' AND `replyGroupId` IS NULL")
+            db.execSQL(
+                "UPDATE `messages` SET `replyGroupId` = (" +
+                    "SELECT p.`id` FROM `messages` AS p WHERE p.`threadId` = `messages`.`threadId` " +
+                    "AND p.`senderType` = 'USER' AND p.`createdAt` <= `messages`.`createdAt` " +
+                    "ORDER BY p.`createdAt` DESC, p.rowid DESC LIMIT 1" +
+                    ") WHERE `senderType` = 'FRIEND' AND `replyGroupId` IS NULL"
+            )
+
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `callUser` TEXT")
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `callSelf` TEXT")
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `speakingStyle` TEXT")
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `replyLength` TEXT")
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `backgroundStory` TEXT")
+
+            db.execSQL("ALTER TABLE `memories` ADD COLUMN `scope` TEXT NOT NULL DEFAULT 'friend'")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `favorites` (`id` TEXT NOT NULL, `messageId` TEXT NOT NULL, " +
+                    "`threadId` TEXT NOT NULL, `senderType` TEXT NOT NULL, `senderName` TEXT, `content` TEXT NOT NULL, " +
+                    "`note` TEXT, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_favorites_messageId` ON `favorites` (`messageId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_favorites_threadId` ON `favorites` (`threadId`)")
+
+            // 同一好友如有多条 PRIVATE 会话：最早的作为 PRIMARY，其余升级为 TOPIC 并挂到 PRIMARY 下。
+            db.execSQL(
+                "UPDATE `threads` SET `kind` = 'TOPIC', `parentThreadId` = (" +
+                    "SELECT first.`id` FROM `threads` AS first WHERE first.`friendId` = `threads`.`friendId` " +
+                    "AND first.`type` = 'PRIVATE' ORDER BY first.`createdAt` ASC, first.rowid ASC LIMIT 1" +
+                    ") WHERE `type` = 'PRIVATE' AND `friendId` IS NOT NULL AND `id` <> (" +
+                    "SELECT first.`id` FROM `threads` AS first WHERE first.`friendId` = `threads`.`friendId` " +
+                    "AND first.`type` = 'PRIVATE' ORDER BY first.`createdAt` ASC, first.rowid ASC LIMIT 1" +
+                    ")"
+            )
+        }
+    }
+
+    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 }

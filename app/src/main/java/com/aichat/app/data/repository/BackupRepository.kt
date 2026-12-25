@@ -57,6 +57,7 @@ class BackupRepository @Inject constructor(
     private val memoryDao: MemoryDao,
     private val groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
     private val modelConfigDao: ModelConfigDao,
+    private val favoriteDao: com.aichat.app.data.local.FavoriteDao,
     private val tx: TransactionRunner,
     private val settingsStore: SettingsStore? = null,
     private val mediaStore: BackupMediaStore? = null,
@@ -161,6 +162,8 @@ class BackupRepository @Inject constructor(
                 temperature = it.temperature, topP = it.topP, maxTokens = it.maxTokens,
                 providerId = it.providerId, model = it.model, isBuiltin = it.isBuiltin,
                 createdAt = it.createdAt, updatedAt = it.updatedAt,
+                callUser = it.callUser, callSelf = it.callSelf, speakingStyle = it.speakingStyle,
+                replyLength = it.replyLength, backgroundStory = it.backgroundStory,
             )
         }
         val threads = threadDao.listAll().map {
@@ -169,6 +172,9 @@ class BackupRepository @Inject constructor(
                 pinned = it.pinned, muted = it.muted, summary = it.summary,
                 compressedUpToMessageId = it.compressedUpToMessageId, createdAt = it.createdAt,
                 summaryProviderId = it.summaryProviderId, summaryModel = it.summaryModel,
+                kind = it.kind, parentThreadId = it.parentThreadId, archived = it.archived,
+                shareMemories = it.shareMemories, draft = it.draft, backgroundRef = it.backgroundRef,
+                accentColor = it.accentColor, updatedAt = it.updatedAt,
             )
         }
         val messages = messageDao.listAll().map {
@@ -179,6 +185,8 @@ class BackupRepository @Inject constructor(
                 errorMessage = it.errorMessage, promptTokens = it.promptTokens,
                 completionTokens = it.completionTokens, createdAt = it.createdAt,
                 requestId = it.requestId, updatedAt = it.updatedAt,
+                replyGroupId = it.replyGroupId, variantIndex = it.variantIndex,
+                activeVersion = it.activeVersion, quoteMessageId = it.quoteMessageId,
             )
         }
         val providers = providerDao.listAll().map {
@@ -193,6 +201,7 @@ class BackupRepository @Inject constructor(
                 id = it.id, friendId = it.friendId, content = it.content, source = it.source,
                 enabled = it.enabled, createdAt = it.createdAt, updatedAt = it.updatedAt,
                 importance = it.importance, lastUsedAt = it.lastUsedAt, useCount = it.useCount,
+                scope = it.scope,
             )
         }
         val groupMembers = groupMemberDao.listAll().map {
@@ -220,6 +229,13 @@ class BackupRepository @Inject constructor(
                 glassBlur = s.glassBlur,
             )
         }
+        val favorites = favoriteDao.listAll().map {
+            com.aichat.app.data.local.BackupFavorite(
+                id = it.id, messageId = it.messageId, threadId = it.threadId,
+                senderType = it.senderType, senderName = it.senderName, content = it.content,
+                note = it.note, createdAt = it.createdAt,
+            )
+        }
         return BackupFile(
             exportedAt = System.currentTimeMillis(),
             friends = friends,
@@ -230,6 +246,7 @@ class BackupRepository @Inject constructor(
             providers = providers,
             modelConfigs = modelConfigs,
             settings = settings,
+            favorites = favorites,
         )
     }
 
@@ -291,6 +308,8 @@ class BackupRepository @Inject constructor(
                         temperature = f.temperature, topP = f.topP, maxTokens = f.maxTokens,
                         providerId = f.providerId, model = f.model, isBuiltin = f.isBuiltin,
                         createdAt = f.createdAt, updatedAt = f.updatedAt,
+                        callUser = f.callUser, callSelf = f.callSelf, speakingStyle = f.speakingStyle,
+                        replyLength = f.replyLength, backgroundStory = f.backgroundStory,
                     )
                 )
             }
@@ -323,6 +342,11 @@ class BackupRepository @Inject constructor(
                         summary = summary, compressedUpToMessageId = cursor,
                         createdAt = t.createdAt,
                         summaryProviderId = t.summaryProviderId, summaryModel = t.summaryModel,
+                        kind = t.kind.ifBlank { if (t.type == "GROUP") "GROUP" else "PRIMARY" },
+                        parentThreadId = t.parentThreadId, archived = t.archived,
+                        shareMemories = t.shareMemories, draft = t.draft,
+                        backgroundRef = t.backgroundRef, accentColor = t.accentColor,
+                        updatedAt = if (t.updatedAt > 0) t.updatedAt else t.createdAt,
                     )
                 )
             }
@@ -330,6 +354,7 @@ class BackupRepository @Inject constructor(
             file.messages.forEach { m ->
                 if (m.threadId !in threadIds) return@forEach
                 val status = if (m.status == MessageStatus.STREAMING.name) MessageStatus.INTERRUPTED.name else m.status
+                val groupId = m.replyGroupId ?: if (m.senderType == "USER") m.id else null
                 messageDao.upsert(
                     MessageEntity(
                         id = m.id, threadId = m.threadId, senderType = m.senderType,
@@ -340,6 +365,10 @@ class BackupRepository @Inject constructor(
                         createdAt = m.createdAt,
                         requestId = m.requestId,
                         updatedAt = if (m.updatedAt > 0) m.updatedAt else m.createdAt,
+                        replyGroupId = groupId,
+                        variantIndex = m.variantIndex,
+                        activeVersion = m.activeVersion,
+                        quoteMessageId = m.quoteMessageId,
                     )
                 )
             }
@@ -357,13 +386,14 @@ class BackupRepository @Inject constructor(
             }
 
             file.memories.forEach { m ->
-                if (m.friendId !in friendIds) return@forEach
+                if (m.scope != "GLOBAL" && m.friendId !in friendIds) return@forEach
                 if (memoryDao.findById(m.id) != null) overwritten++
                 memoryDao.upsert(
                     MemoryEntity(
                         id = m.id, friendId = m.friendId, content = m.content, source = m.source,
                         enabled = m.enabled, createdAt = m.createdAt, updatedAt = m.updatedAt,
                         importance = m.importance.coerceIn(1, 5), lastUsedAt = m.lastUsedAt, useCount = m.useCount,
+                        scope = if (m.scope == "GLOBAL") "GLOBAL" else "friend",
                     )
                 )
             }
@@ -396,6 +426,17 @@ class BackupRepository @Inject constructor(
                 )
             }
 
+            file.favorites.forEach { f ->
+                if (f.threadId !in threadIds) return@forEach
+                favoriteDao.upsert(
+                    com.aichat.app.data.local.FavoriteEntity(
+                        id = f.id, messageId = f.messageId, threadId = f.threadId,
+                        senderType = f.senderType, senderName = f.senderName, content = f.content,
+                        note = f.note, createdAt = f.createdAt,
+                    )
+                )
+            }
+
             BackupStats(
                 friends = file.friends.size,
                 threads = file.threads.size,
@@ -420,6 +461,8 @@ class BackupRepository @Inject constructor(
         status = status, model = model, errorMessage = errorMessage,
         promptTokens = promptTokens, completionTokens = completionTokens, createdAt = createdAt,
         requestId = requestId, updatedAt = updatedAt,
+        replyGroupId = replyGroupId ?: if (senderType == "USER") id else null,
+        variantIndex = variantIndex, activeVersion = activeVersion, quoteMessageId = quoteMessageId,
     )
 
     // ---- ZIP 工具 ----

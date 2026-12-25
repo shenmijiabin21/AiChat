@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.AlertDialog
@@ -58,11 +59,24 @@ fun ContactsScreen(
     onAddFriend: () -> Unit = {},
     onOpenMemories: (String) -> Unit = {},
     onCreateGroup: () -> Unit = {},
+    onOpenFriendEdit: (String) -> Unit = {},
     viewModel: ContactsViewModel = hiltViewModel(),
 ) {
     val friends by viewModel.friends.collectAsState()
+    val message by viewModel.message.collectAsState()
     var pendingDelete by remember { mutableStateOf<Friend?>(null) }
     val style = LocalGlassStyle.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val raw = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+            if (!raw.isNullOrBlank()) viewModel.importConfig(raw)
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         // 页头：标题 + 粉丝数 + 右侧两个玻璃按钮（发起群聊 / 添加好友）
@@ -91,6 +105,22 @@ fun ContactsScreen(
                 contentDescription = stringResource(R.string.friend_add),
                 tint = style.accent,
             )
+        }
+        message?.let { text ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text, style = MaterialTheme.typography.bodySmall, color = style.textPrimary, modifier = Modifier.weight(1f))
+                Text(
+                    "知道了",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = style.accent,
+                    modifier = Modifier.clickable { viewModel.consumeMessage() }.padding(8.dp),
+                )
+            }
         }
 
         if (friends.isEmpty()) {
@@ -132,6 +162,8 @@ fun ContactsScreen(
                         onClick = { onFriendClick(friend.id) },
                         onOpenMemories = { onOpenMemories(friend.id) },
                         onDelete = { pendingDelete = friend },
+                        onEdit = { onOpenFriendEdit(friend.id) },
+                        onClone = { viewModel.clone(friend.id) },
                     )
                 }
             }
@@ -157,8 +189,16 @@ fun ContactsScreen(
 }
 
 @Composable
-private fun FriendCard(friend: Friend, onClick: () -> Unit, onOpenMemories: () -> Unit, onDelete: () -> Unit) {
+private fun FriendCard(
+    friend: Friend,
+    onClick: () -> Unit,
+    onOpenMemories: () -> Unit,
+    onDelete: () -> Unit,
+    onEdit: () -> Unit,
+    onClone: () -> Unit,
+) {
     val style = LocalGlassStyle.current
+    var menuOpen by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -191,8 +231,28 @@ private fun FriendCard(friend: Friend, onClick: () -> Unit, onOpenMemories: () -
         IconButton(onClick = onOpenMemories) {
             Icon(Icons.Filled.Psychology, contentDescription = "记忆", tint = style.accent)
         }
-        IconButton(onClick = onDelete) {
-            Icon(Icons.Filled.Delete, contentDescription = "删除好友", tint = style.textSecondary.copy(alpha = 0.7f))
+        Box {
+            IconButton(onClick = { menuOpen = true }) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = style.textSecondary)
+            }
+            androidx.compose.material3.DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = style.surfaceBottom,
+            ) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("编辑资料") },
+                    onClick = { menuOpen = false; onEdit() },
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("克隆好友") },
+                    onClick = { menuOpen = false; onClone() },
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("删除好友") },
+                    onClick = { menuOpen = false; onDelete() },
+                )
+            }
         }
     }
 }

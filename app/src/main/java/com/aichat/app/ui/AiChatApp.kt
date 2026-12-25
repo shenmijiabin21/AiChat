@@ -72,7 +72,8 @@ fun AiChatApp() {
         darkTheme = dark,
         fontScale = settings.fontSizeScale,
         glassOpacity = settings.glassOpacity,
-        glassBlur = settings.glassBlur,
+        // 低性能模式：关闭实时背景模糊，优先清晰流畅与省电。
+        glassBlur = if (settings.lowPerformanceMode) 0f else settings.glassBlur,
         backdropImage = backdropImage,
     ) {
         val view = androidx.compose.ui.platform.LocalView.current
@@ -187,6 +188,7 @@ fun AiChatApp() {
                         onAddFriend = { navController.navigate("friend_edit") },
                         onOpenMemories = { friendId -> navController.navigate("memories/$friendId") },
                         onCreateGroup = { navController.navigate("group_edit") },
+                        onOpenFriendEdit = { friendId -> navController.navigate("friend_edit?id=$friendId") },
                     )
                 }
                 composable("group_edit?threadId={threadId}") {
@@ -202,11 +204,13 @@ fun AiChatApp() {
                 composable("memories/{friendId}") {
                     com.aichat.app.ui.memories.MemoriesScreen(onBack = { navController.popBackStack() })
                 }
-                composable("chat/{threadId}") {
+                composable("chat/{threadId}?messageId={messageId}") { entry ->
                     com.aichat.app.ui.chat.ChatScreen(
                         onBack = { navController.popBackStack() },
                         settings = settings,
                         onOpenAppearance = { navController.navigate("appearance") },
+                        onOpenTopic = { threadId -> navController.navigate("chat/$threadId") },
+                        onOpenFriendEdit = { friendId -> navController.navigate("friend_edit?id=$friendId") },
                     )
                 }
                 composable("appearance") {
@@ -216,7 +220,13 @@ fun AiChatApp() {
                     HistoryScreen(
                         onBack = { navController.popBackStack() },
                         onThreadClick = { threadId -> navController.navigate("chat/$threadId") },
+                        onMessageClick = { threadId, messageId ->
+                            navController.navigate("chat/$threadId?messageId=$messageId")
+                        },
                     )
+                }
+                composable("favorites") {
+                    com.aichat.app.ui.messages.FavoritesScreen(onBack = { navController.popBackStack() })
                 }
                 composable("about") {
                     AboutScreen(onBack = { navController.popBackStack() })
@@ -225,6 +235,7 @@ fun AiChatApp() {
                     com.aichat.app.ui.contacts.FriendEditScreen(
                         friendId = it.arguments?.getString("id")?.takeIf { id -> id.isNotBlank() && id != "null" },
                         onBack = { navController.popBackStack() },
+                        onCloned = { newId -> navController.navigate("friend_edit?id=$newId") },
                     )
                 }
                 composable("me") {
@@ -290,11 +301,38 @@ fun AiChatApp() {
                             }
                         }
                     }
+                    val showEncryptExportDialog = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                    val encryptPassword = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+                    val pendingEncrypted by meViewModel.pendingEncrypted.collectAsState()
+                    val decryptPassword = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+                    val createEncryptedLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+                    ) { uri ->
+                        if (uri != null) {
+                            val pw = encryptPassword.value
+                            encryptPassword.value = ""
+                            scope.launch {
+                                val text = meViewModel.exportEncryptedZip(pw)
+                                if (text == null) {
+                                    meViewModel.setMessage(meViewModel.message.value ?: "导出失败")
+                                    return@launch
+                                }
+                                val ok = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching {
+                                        context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                                            ?: error("无法打开输出文件")
+                                    }.isSuccess
+                                }
+                                meViewModel.setMessage(if (ok) "已导出加密备份（请牢记密码）" else "导出失败：无法写入文件")
+                            }
+                        }
+                    }
                     MeScreen(
                         settings = settings,
                         onProviderClick = { navController.navigate("providers") },
                         onExport = { createZipLauncher.launch("aichat-backup.zip") },
                         onExportJson = { createJsonLauncher.launch("aichat-backup.json") },
+                        onExportEncrypted = { showEncryptExportDialog.value = true },
                         onImport = { openDocLauncher.launch(arrayOf("application/zip", "application/json", "application/octet-stream", "text/*", "*/*")) },
                         importBusy = meBusy,
                         importMessage = meMessage,
@@ -307,8 +345,69 @@ fun AiChatApp() {
                             }
                         },
                         onOpenHistory = { navController.navigate("history") },
+                        onOpenFavorites = { navController.navigate("favorites") },
+                        onOpenGlobalMemories = { navController.navigate("memories/global") },
                         onOpenAbout = { navController.navigate("about") },
                     )
+                    if (showEncryptExportDialog.value) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showEncryptExportDialog.value = false },
+                            title = { Text("设置备份密码") },
+                            text = {
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = encryptPassword.value,
+                                    onValueChange = { encryptPassword.value = it },
+                                    label = { Text("密码（至少 6 位，不会保存）") },
+                                    singleLine = true,
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                )
+                            },
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(onClick = {
+                                    if (encryptPassword.value.length < 6) {
+                                        meViewModel.setMessage("密码至少 6 位")
+                                    } else {
+                                        showEncryptExportDialog.value = false
+                                        createEncryptedLauncher.launch("aichat-backup-encrypted.txt")
+                                    }
+                                }) { Text("导出") }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(onClick = { showEncryptExportDialog.value = false }) { Text("取消") }
+                            },
+                        )
+                    }
+                    if (pendingEncrypted != null) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = {
+                                decryptPassword.value = ""
+                                meViewModel.cancelDecrypt()
+                            },
+                            title = { Text("输入备份密码") },
+                            text = {
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = decryptPassword.value,
+                                    onValueChange = { decryptPassword.value = it },
+                                    label = { Text("密码") },
+                                    singleLine = true,
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                )
+                            },
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(onClick = {
+                                    val pw = decryptPassword.value
+                                    decryptPassword.value = ""
+                                    meViewModel.decryptAndImport(pw)
+                                }, enabled = decryptPassword.value.isNotEmpty()) { Text("解密并导入") }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(onClick = {
+                                    decryptPassword.value = ""
+                                    meViewModel.cancelDecrypt()
+                                }) { Text("取消") }
+                            },
+                        )
+                    }
                 }
                 composable("providers") {
                     val vm: ProvidersViewModel = hiltViewModel()

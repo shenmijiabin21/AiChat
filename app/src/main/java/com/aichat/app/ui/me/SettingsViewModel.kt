@@ -93,6 +93,7 @@ class SettingsViewModel @Inject constructor(
 
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsStore.setThemeMode(mode) }
     fun setAllowCleartextLocal(allow: Boolean) = viewModelScope.launch { settingsStore.setAllowCleartextLocal(allow) }
+    fun setLowPerformanceMode(enabled: Boolean) = viewModelScope.launch { settingsStore.setLowPerformanceMode(enabled) }
 
     /** 输入过程中只更新内存草稿与去抖队列，停顿 300ms 后才写入 DataStore。 */
     fun setFontSizeScale(scale: Float) {

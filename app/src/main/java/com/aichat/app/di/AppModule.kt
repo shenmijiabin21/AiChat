@@ -91,6 +91,9 @@ object AppModule {
     fun provideModelConfigDao(db: AiChatDatabase): com.aichat.app.data.local.ModelConfigDao = db.modelConfigDao()
 
     @Provides
+    fun provideFavoriteDao(db: AiChatDatabase): com.aichat.app.data.local.FavoriteDao = db.favoriteDao()
+
+    @Provides
     @Singleton
     fun provideOpenAiCompatApi(client: OpenAiCompatClient): OpenAiCompatApi = client
 
@@ -109,6 +112,19 @@ object AppModule {
     @Provides
     @Singleton
     fun provideBackupMediaStore(store: com.aichat.app.data.repository.AppFilesBackupMediaStore): com.aichat.app.data.repository.BackupMediaStore = store
+
+    @Provides
+    @Singleton
+    fun provideFavoriteRepository(
+        dao: com.aichat.app.data.local.FavoriteDao,
+    ): com.aichat.app.data.repository.FavoriteRepository = com.aichat.app.data.repository.FavoriteRepository(dao)
+
+    @Provides
+    @Singleton
+    fun provideSearchRepository(
+        messageDao: MessageDao,
+        threadDao: ThreadDao,
+    ): com.aichat.app.data.repository.SearchRepository = com.aichat.app.data.repository.SearchRepository(messageDao, threadDao)
 
     @Provides
     fun provideGroupRepository(

@@ -32,6 +32,8 @@ data class AppSettings(
     val glassBlur: Float = DEFAULT_GLASS_BLUR,
     /** 用户上传的聊天背景引用（"backgrounds/<文件名>"），空串表示使用默认渐变背景。 */
     val chatBackground: String = "",
+    /** 低性能模式：关闭不必要的模糊/动画，优先清晰流畅与省电。 */
+    val lowPerformanceMode: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_GLASS_OPACITY = 0.6f
@@ -59,6 +61,7 @@ class SettingsStore @Inject constructor(
             glassOpacity = prefs[KEY_GLASS_OPACITY] ?: AppSettings.DEFAULT_GLASS_OPACITY,
             glassBlur = prefs[KEY_GLASS_BLUR] ?: AppSettings.DEFAULT_GLASS_BLUR,
             chatBackground = prefs[KEY_CHAT_BACKGROUND] ?: "",
+            lowPerformanceMode = prefs[KEY_LOW_PERFORMANCE] ?: false,
         )
     }
 
@@ -74,6 +77,7 @@ class SettingsStore @Inject constructor(
         it[KEY_GLASS_BLUR] = blur.coerceIn(0f, AppSettings.MAX_GLASS_BLUR)
     }
     suspend fun setChatBackground(ref: String) = dataStore.edit { it[KEY_CHAT_BACKGROUND] = ref }
+    suspend fun setLowPerformanceMode(enabled: Boolean) = dataStore.edit { it[KEY_LOW_PERFORMANCE] = enabled }
 
     suspend fun userNameSnapshot(): String = settings.first().userName
 
@@ -110,5 +114,6 @@ class SettingsStore @Inject constructor(
         val KEY_GLASS_OPACITY = floatPreferencesKey("glass_opacity")
         val KEY_GLASS_BLUR = floatPreferencesKey("glass_blur")
         val KEY_CHAT_BACKGROUND = stringPreferencesKey("chat_background")
+        val KEY_LOW_PERFORMANCE = booleanPreferencesKey("low_performance_mode")
     }
 }

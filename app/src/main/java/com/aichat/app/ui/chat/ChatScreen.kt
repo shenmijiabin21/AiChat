@@ -29,8 +29,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Group
@@ -38,13 +44,17 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -94,6 +104,8 @@ fun ChatScreen(
     onBack: () -> Unit,
     settings: AppSettings = AppSettings(),
     onOpenAppearance: () -> Unit = {},
+    onOpenTopic: (String) -> Unit = {},
+    onOpenFriendEdit: (String) -> Unit = {},
     viewModel: ChatViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -103,24 +115,97 @@ fun ChatScreen(
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_START -> viewModel.setVisible(true)
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> viewModel.setVisible(false)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    viewModel.setVisible(true)
+                    viewModel.refreshFavorites()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    viewModel.setVisible(false)
+                    viewModel.persistDraft()
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.persistDraft()
+        }
     }
     val messages = state.displayMessages
     var showMembers by remember { mutableStateOf(false) }
+    var showTopicMenu by remember { mutableStateOf(false) }
+    var showNewTopicDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var pendingDeleteTopic by remember { mutableStateOf(false) }
     val glass = LocalGlassStyle.current
     val context = LocalContext.current
-    val backgroundFile = remember(settings.chatBackground) {
-        com.aichat.app.data.background.BackgroundRefs.resolve(context, settings.chatBackground)
+    // 话题可覆盖独立背景与强调色；未设置时跟随全局。
+    val effectiveBackground = state.thread?.backgroundRef?.takeIf { it.isNotBlank() } ?: settings.chatBackground
+    val backgroundFile = remember(effectiveBackground) {
+        com.aichat.app.data.background.BackgroundRefs.resolve(context, effectiveBackground)
     }
+    val effectiveAccent = state.thread?.accentColor?.let { Color(it) } ?: glass.accent
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    }
+    // 搜索跳转：定位到目标消息（含封面项偏移）。
+    val scrollTarget by viewModel.scrollTargetMessageId.collectAsState()
+    LaunchedEffect(scrollTarget, messages.size) {
+        val target = scrollTarget ?: return@LaunchedEffect
+        if (messages.isEmpty()) return@LaunchedEffect
+        val index = messages.indexOfFirst { it.id == target }
+        if (index >= 0) {
+            val offset = if (!state.isGroup && messages.size <= 3 && state.friend != null) 1 else 0
+            listState.scrollToItem(index + offset)
+            viewModel.consumeScrollTarget()
+        }
+    }
+    // 话题新建成功后跳转。
+    val newTopicId by viewModel.newTopicId.collectAsState()
+    LaunchedEffect(newTopicId) {
+        newTopicId?.let { id ->
+            viewModel.consumeNewTopic()
+            onOpenTopic(id)
+        }
+    }
+
+    // 会话导出：生成内容后用 SAF 保存。
+    var pendingExport by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val exportResult by viewModel.exportResult.collectAsState()
+    val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        val pending = pendingExport
+        pendingExport = null
+        if (uri != null && pending != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(pending.second.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+    }
+    LaunchedEffect(exportResult) {
+        exportResult?.let { result ->
+            viewModel.consumeExportResult()
+            pendingExport = result
+            exportLauncher.launch(result.first)
+        }
+    }
+    // 会话独立背景选择器
+    var showThreadTheme by remember { mutableStateOf(false) }
+    var pickThreadBackground by remember { mutableStateOf(false) }
+    val pickThreadBgLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.openInputStream(uri)?.use { bytes ->
+                val file = java.io.File(context.filesDir, "${com.aichat.app.data.background.BackgroundRefs.DIR}/thread_${java.util.UUID.randomUUID()}.jpg")
+                file.parentFile?.mkdirs()
+                file.writeBytes(bytes.readBytes())
+                viewModel.setThreadBackground("${com.aichat.app.data.background.BackgroundRefs.DIR}/${file.name}")
+            }
+        }
     }
 
     Box(
@@ -160,6 +245,15 @@ fun ChatScreen(
                 onBack = onBack,
                 onOpenMembers = { showMembers = true },
                 onOpenAppearance = onOpenAppearance,
+                onOpenTopics = { showTopicMenu = true },
+                onNewTopic = { showNewTopicDialog = true },
+                onRename = { showRenameDialog = true },
+                onArchive = { viewModel.archiveCurrentTopic() },
+                onDeleteTopic = { pendingDeleteTopic = true },
+                onOpenFriendEdit = { state.friend?.id?.let(onOpenFriendEdit) },
+                onExportMarkdown = { viewModel.exportCurrentThread(com.aichat.app.domain.export.ChatExporter.Format.MARKDOWN) },
+                onExportText = { viewModel.exportCurrentThread(com.aichat.app.domain.export.ChatExporter.Format.TEXT) },
+                onThreadTheme = { showThreadTheme = true },
             )
 
             if (state.invalidThread) {
@@ -227,10 +321,54 @@ fun ChatScreen(
                             isStreaming = message.id == state.streamingMessageId,
                             userName = settings.userName.ifBlank { "我" },
                             userAvatar = settings.userAvatar,
+                            accent = effectiveAccent,
+                            versionInfo = versionInfoOf(state, message),
+                            isFavorite = state.favoriteIds.containsKey(message.id),
                             onRegenerate = viewModel::regenerate,
                             onEdit = { viewModel.startEdit(message) },
+                            onQuote = { viewModel.setReplyTo(message) },
+                            onFavorite = { viewModel.toggleFavorite(message) },
+                            onSwitchVariant = { direction -> viewModel.switchVariant(message.id, direction) },
                         )
                     }
+                }
+            }
+
+            state.replyTo?.let { quoted ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier
+                            .size(3.dp, 34.dp)
+                            .background(effectiveAccent, RoundedCornerShape(2.dp)),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "引用回复",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = effectiveAccent,
+                        )
+                        Text(
+                            quoted.content.take(60),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = glass.accent,
+                        modifier = Modifier
+                            .clickable { viewModel.setReplyTo(null) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
                 }
             }
 
@@ -256,6 +394,257 @@ fun ChatScreen(
             onDismiss = { showMembers = false },
         )
     }
+
+    if (showTopicMenu) {
+        TopicSheetDialog(
+            isTopic = state.thread?.isTopic == true,
+            parentThreadId = state.thread?.let { it.parentThreadId ?: it.id },
+            currentThreadId = state.threadId,
+            topics = state.topics,
+            shareMemories = state.thread?.shareMemories ?: true,
+            onOpenTopic = { id ->
+                showTopicMenu = false
+                if (id != state.threadId) onOpenTopic(id)
+            },
+            onNewTopic = {
+                showTopicMenu = false
+                showNewTopicDialog = true
+            },
+            onBackToPrimary = {
+                showTopicMenu = false
+                state.thread?.let { t ->
+                    val primary = t.parentThreadId
+                    if (primary != null && primary != state.threadId) onOpenTopic(primary)
+                }
+            },
+            onToggleShareMemories = { viewModel.setShareMemories(it) },
+            onDismiss = { showTopicMenu = false },
+        )
+    }
+
+    if (showNewTopicDialog) {
+        TopicNameDialog(
+            title = "新建话题",
+            initial = "",
+            confirmLabel = "创建",
+            onConfirm = { name ->
+                viewModel.createTopic(name.ifBlank { "新话题" })
+                showNewTopicDialog = false
+            },
+            onDismiss = { showNewTopicDialog = false },
+        )
+    }
+
+    if (showRenameDialog) {
+        TopicNameDialog(
+            title = "重命名话题",
+            initial = state.thread?.title.orEmpty(),
+            confirmLabel = "保存",
+            onConfirm = { name ->
+                viewModel.renameCurrentThread(name)
+                showRenameDialog = false
+            },
+            onDismiss = { showRenameDialog = false },
+        )
+    }
+
+    if (pendingDeleteTopic) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDeleteTopic = false },
+            containerColor = glass.surfaceBottom,
+            title = { Text("删除话题") },
+            text = { Text("删除「${state.thread?.title ?: "话题"}」及其全部消息，无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteTopic = false
+                    viewModel.deleteCurrentTopic(onDone = onBack)
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTopic = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showThreadTheme) {
+        val accentChoices = listOf(
+            null to "跟随全局",
+            0xFF5B8CFF.toInt() to "蓝色",
+            0xFF9A7BFF.toInt() to "紫色",
+            0xFF4DB6AC.toInt() to "青色",
+            0xFFFF8A65.toInt() to "橙色",
+            0xFFE57373.toInt() to "红色",
+        )
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showThreadTheme = false },
+            containerColor = glass.surfaceBottom,
+            title = { Text("本会话主题") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("独立背景", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "选择背景图",
+                            color = glass.accent,
+                            modifier = Modifier
+                                .glass(RoundedCornerShape(14.dp), strong = true, elevation = 0.dp)
+                                .clickable {
+                                    pickThreadBackground = true
+                                    showThreadTheme = false
+                                    pickThreadBgLauncher.launch(
+                                        androidx.activity.result.PickVisualMediaRequest(
+                                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                        )
+                                    )
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                        if (!state.thread?.backgroundRef.isNullOrBlank()) {
+                            Text(
+                                "恢复跟随全局",
+                                color = glass.textSecondary,
+                                modifier = Modifier
+                                    .glass(RoundedCornerShape(14.dp), strong = true, elevation = 0.dp)
+                                    .clickable {
+                                        viewModel.setThreadBackground(null)
+                                        showThreadTheme = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    Text("强调色", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        accentChoices.forEach { (value, label) ->
+                            val selected = state.thread?.accentColor == value
+                            Text(
+                                label,
+                                color = if (selected) Color.White else glass.textPrimary,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier
+                                    .glass(RoundedCornerShape(14.dp), strong = true, elevation = 0.dp)
+                                    .then(
+                                        if (selected && value != null) {
+                                            Modifier.background(Color(value), RoundedCornerShape(14.dp))
+                                        } else Modifier
+                                    )
+                                    .clickable {
+                                        viewModel.setThreadAccent(value)
+                                        showThreadTheme = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showThreadTheme = false }) { Text("关闭") } },
+        )
+    }
+}
+
+@Composable
+private fun TopicNameDialog(
+    title: String,
+    initial: String,
+    confirmLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val glass = LocalGlassStyle.current
+    var draft by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = glass.surfaceBottom,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                placeholder = { Text("话题名称") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(draft.trim()) }, enabled = draft.isNotBlank()) { Text(confirmLabel) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun TopicSheetDialog(
+    isTopic: Boolean,
+    parentThreadId: String?,
+    currentThreadId: String,
+    topics: List<com.aichat.app.domain.model.ChatThread>,
+    shareMemories: Boolean,
+    onOpenTopic: (String) -> Unit,
+    onNewTopic: () -> Unit,
+    onBackToPrimary: () -> Unit,
+    onToggleShareMemories: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val glass = LocalGlassStyle.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = glass.surfaceBottom,
+        title = { Text("独立话题") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isTopic && parentThreadId != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onBackToPrimary)
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.ChatBubbleOutline, contentDescription = null, tint = glass.accent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("返回好友主私聊", color = glass.accent)
+                    }
+                }
+                if (topics.isEmpty()) {
+                    Text("还没有独立话题。话题拥有单独的历史、摘要与草稿。", style = MaterialTheme.typography.bodySmall, color = glass.textSecondary)
+                } else {
+                    Text("话题列表", style = MaterialTheme.typography.labelLarge, color = glass.textSecondary)
+                    topics.forEach { topic ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenTopic(topic.id) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = topic.title?.takeIf { it.isNotBlank() } ?: "话题",
+                                modifier = Modifier.weight(1f),
+                                color = if (topic.id == currentThreadId) glass.accent else glass.textPrimary,
+                            )
+                            if (topic.archived) {
+                                Text("已归档", style = MaterialTheme.typography.labelSmall, color = glass.textSecondary)
+                            }
+                        }
+                    }
+                }
+                if (isTopic) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("共享好友记忆", modifier = Modifier.weight(1f), color = glass.textPrimary)
+                        androidx.compose.material3.Switch(checked = shareMemories, onCheckedChange = onToggleShareMemories)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onNewTopic) { Text("新建话题") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
 }
 
 @Composable
@@ -264,6 +653,15 @@ private fun ChatTopBar(
     onBack: () -> Unit,
     onOpenMembers: () -> Unit,
     onOpenAppearance: () -> Unit,
+    onOpenTopics: () -> Unit = {},
+    onNewTopic: () -> Unit = {},
+    onRename: () -> Unit = {},
+    onArchive: () -> Unit = {},
+    onDeleteTopic: () -> Unit = {},
+    onOpenFriendEdit: () -> Unit = {},
+    onExportMarkdown: () -> Unit = {},
+    onExportText: () -> Unit = {},
+    onThreadTheme: () -> Unit = {},
 ) {
     val glass = LocalGlassStyle.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -280,8 +678,13 @@ private fun ChatTopBar(
         FriendAvatar(avatar = avatar, size = 38.dp)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
+            val title = when {
+                state.isGroup -> state.groupTitle ?: "群聊"
+                state.thread?.isTopic == true -> state.thread.title?.takeIf { it.isNotBlank() } ?: "话题"
+                else -> state.friend?.name ?: "聊天"
+            }
             Text(
-                text = if (state.isGroup) (state.groupTitle ?: "群聊") else (state.friend?.name ?: "聊天"),
+                text = title,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = glass.textPrimary,
@@ -294,6 +697,9 @@ private fun ChatTopBar(
                 Text(
                     text = if (state.isGroup) {
                         "${state.groupMembers.size} 位成员"
+                    } else if (state.thread?.isTopic == true) {
+                        listOfNotNull(state.friend?.name, state.thread.archived.takeIf { it }?.let { "已归档" }, "话题")
+                            .joinToString(" · ")
                     } else {
                         state.friend?.model?.takeIf { it.isNotBlank() } ?: "在线"
                     },
@@ -323,6 +729,83 @@ private fun ChatTopBar(
                 onDismissRequest = { menuOpen = false },
                 containerColor = glass.surfaceBottom,
             ) {
+                if (!state.isGroup) {
+                    DropdownMenuItem(
+                        text = { Text(if (state.thread?.isTopic == true) "返回好友主私聊" else "独立话题") },
+                        leadingIcon = { Icon(Icons.Filled.ChatBubbleOutline, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenTopics()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("新建话题") },
+                        leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onNewTopic()
+                        },
+                    )
+                    if (state.thread?.isTopic == true) {
+                        DropdownMenuItem(
+                            text = { Text("重命名话题") },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onRename()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (state.thread.archived) "取消归档" else "归档话题") },
+                            leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onArchive()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除话题") },
+                            leadingIcon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onDeleteTopic()
+                            },
+                        )
+                    } else if (state.friend != null) {
+                        DropdownMenuItem(
+                            text = { Text("编辑好友资料") },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onOpenFriendEdit()
+                            },
+                        )
+                    }
+                }
+                DropdownMenuItem(
+                    text = { Text("本会话主题") },
+                    leadingIcon = { Icon(Icons.Filled.Brush, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onThreadTheme()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("导出为 Markdown") },
+                    leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onExportMarkdown()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("导出为纯文本") },
+                    leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onExportText()
+                    },
+                )
                 DropdownMenuItem(
                     text = { Text("聊天背景与外观") },
                     leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null) },
@@ -334,6 +817,11 @@ private fun ChatTopBar(
             }
         }
     }
+}
+
+private fun versionInfoOf(state: ChatUiState, message: Message): MessageVersionInfo? {
+    val key = "${message.replyGroupId ?: message.id}:${message.senderType.name}"
+    return state.versionsByGroup[key]?.takeIf { it.activeMessageId == message.id }
 }
 
 /** 好友封面：优先展示好友的图片头像，否则用蓝紫渐变 + 角色 emoji 构成封面卡片。 */
@@ -490,8 +978,14 @@ private fun MessageBubble(
     isStreaming: Boolean,
     userName: String,
     userAvatar: String,
+    accent: Color = LocalGlassStyle.current.accent,
+    versionInfo: MessageVersionInfo? = null,
+    isFavorite: Boolean = false,
     onRegenerate: () -> Unit,
     onEdit: () -> Unit,
+    onQuote: () -> Unit = {},
+    onFavorite: () -> Unit = {},
+    onSwitchVariant: (Int) -> Unit = {},
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
@@ -605,11 +1099,20 @@ private fun MessageBubble(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
-                    // 气泡右下角：时间 + 用户消息已读双勾
+                    // 气泡右下角：时间 + 用户消息已读双勾 + 收藏标记
                     Row(
                         modifier = Modifier.align(Alignment.End).padding(top = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (isFavorite) {
+                            Icon(
+                                Icons.Filled.Star,
+                                contentDescription = "已收藏",
+                                tint = if (isUser) Color(0xFFFFE082) else Color(0xFFFFC107),
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
                         Text(
                             text = formatClock(message.createdAt),
                             fontSize = 10.sp,
@@ -625,6 +1128,45 @@ private fun MessageBubble(
                             )
                         }
                     }
+                    if (message.quoteMessageId != null) {
+                        Text(
+                            text = "↩ 引用回复",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isUser) Color.White.copy(alpha = 0.75f) else glass.textSecondary,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+            }
+            if (versionInfo != null) {
+                Row(
+                    modifier = Modifier.padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "◀",
+                        fontSize = 12.sp,
+                        color = if (versionInfo.activeIndex > 1) accent else glass.textSecondary.copy(alpha = 0.4f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = versionInfo.activeIndex > 1) { onSwitchVariant(-1) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                    Text(
+                        text = "${versionInfo.activeIndex}/${versionInfo.total}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary,
+                    )
+                    Text(
+                        text = "▶",
+                        fontSize = 12.sp,
+                        color = if (versionInfo.activeIndex < versionInfo.total) accent else glass.textSecondary.copy(alpha = 0.4f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = versionInfo.activeIndex < versionInfo.total) { onSwitchVariant(1) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
                 }
             }
             DropdownMenu(
@@ -638,6 +1180,27 @@ private fun MessageBubble(
                     onClick = {
                         clipboard.setText(AnnotatedString(message.content))
                         menuOpen = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (isFavorite) "取消收藏" else "收藏") },
+                    leadingIcon = {
+                        Icon(
+                            if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onFavorite()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("引用回复") },
+                    leadingIcon = { Icon(Icons.Filled.Reply, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onQuote()
                     },
                 )
                 if (!isUser && message.status != MessageStatus.STREAMING) {

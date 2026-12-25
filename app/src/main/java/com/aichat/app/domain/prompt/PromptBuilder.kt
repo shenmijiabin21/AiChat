@@ -12,6 +12,7 @@ object PromptBuilder {
         charName: String,
         userName: String? = null,
         languageHint: String? = null,
+        persona: String? = null,
     ): String {
         val parts = mutableListOf<String>()
         val userLine = buildString {
@@ -19,6 +20,9 @@ object PromptBuilder {
             if (!languageHint.isNullOrBlank()) append("请用${languageHint}回复。")
         }
         if (userLine.isNotBlank()) parts += userLine
+        if (!persona.isNullOrBlank()) {
+            parts += persona.replace("{{char}}", charName).replace("{{user}}", userName ?: "用户")
+        }
         if (friendSystemPrompt.isNotBlank()) {
             parts += friendSystemPrompt
                 .replace("{{char}}", charName)

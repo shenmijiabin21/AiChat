@@ -5,6 +5,17 @@ import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
+data class MessageSearchRow(
+    val id: String,
+    val threadId: String,
+    val senderType: String,
+    val senderFriendId: String?,
+    val content: String,
+    val status: String,
+    val createdAt: Long,
+    val snippet: String,
+)
+
 @Dao
 interface MessageDao {
     @Query("SELECT * FROM messages WHERE threadId = :threadId ORDER BY createdAt ASC, rowid ASC")
@@ -15,6 +26,15 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE threadId = :threadId ORDER BY createdAt ASC, rowid ASC")
     suspend fun listByThread(threadId: String): List<MessageEntity>
+
+    /** 分页读取会话消息（从最新往旧取 [limit] 条且 rowid <= beforeRowid），返回时按时间升序。 */
+    @Query(
+        "SELECT * FROM (" +
+            "SELECT *, rowid AS _rid FROM messages WHERE threadId = :threadId AND (:beforeRowid IS NULL OR rowid < :beforeRowid) " +
+            "ORDER BY createdAt DESC, rowid DESC LIMIT :limit" +
+            ") ORDER BY createdAt ASC, _rid ASC"
+    )
+    suspend fun listPageBefore(threadId: String, beforeRowid: Long?, limit: Int): List<MessageEntity>
 
     /** 只取指定线程最近的 [limit] 条消息，按时间升序返回；用于上下文组装，避免长会话全量读取。 */
     @Query(
@@ -30,6 +50,27 @@ interface MessageDao {
 
     @Query("SELECT COUNT(*) FROM messages WHERE id = :id AND threadId = :threadId")
     suspend fun existsInThread(id: String, threadId: String): Int
+
+    @Query("SELECT rowid FROM messages WHERE id = :id")
+    suspend fun rowIdOf(id: String): Long?
+
+    /** 同一 replyGroupId 的全部版本，按 variantIndex 升序。 */
+    @Query("SELECT * FROM messages WHERE replyGroupId = :groupId ORDER BY variantIndex ASC, createdAt ASC, rowid ASC")
+    suspend fun listGroup(groupId: String): List<MessageEntity>
+
+    /** 同一回复组内某一发送者类型的版本（用户消息版本组 或 AI 回复版本组）。 */
+    @Query("SELECT * FROM messages WHERE replyGroupId = :groupId AND senderType = :senderType ORDER BY variantIndex ASC, createdAt ASC, rowid ASC")
+    suspend fun listGroupBySender(groupId: String, senderType: String): List<MessageEntity>
+
+    /** 消息版本切换：只在同一回复组、同一发送者类型内生效，保证用户消息与 AI 回复各自只有一个 activeVersion。 */
+    @Query(
+        "UPDATE messages SET activeVersion = CASE WHEN id = :activeId THEN 1 ELSE 0 END " +
+            "WHERE replyGroupId = :groupId AND senderType = (SELECT senderType FROM messages WHERE id = :activeId)"
+    )
+    suspend fun setActiveVariant(groupId: String, activeId: String)
+
+    @Query("UPDATE messages SET variantIndex = :index WHERE id = :id")
+    suspend fun setVariantIndex(id: String, index: Int)
 
     /** 消息是否位于压缩游标覆盖范围内（含游标本身）；游标不存在时返回 0。 */
     @Query(
@@ -63,16 +104,16 @@ interface MessageDao {
     )
     suspend fun listAfterCursor(threadId: String, cursorId: String?): List<MessageEntity>
 
-    /** 游标之后、且排除最近 [keepRecent] 条后的较早有效消息；用于增量摘要，避免全表扫描。 */
+    /** 游标之后、且排除最近 [keepRecent] 条后的较早有效消息；用于增量摘要，避免全表扫描。只取活跃版本。 */
     @Query(
-        "SELECT * FROM messages WHERE threadId = :threadId AND status = 'COMPLETE' AND (" +
+        "SELECT * FROM messages WHERE threadId = :threadId AND status = 'COMPLETE' AND activeVersion = 1 AND (" +
             "(SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId) IS NULL " +
             "OR rowid > (SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId)" +
             ") ORDER BY createdAt ASC, rowid ASC"
     )
     suspend fun listUncompressedComplete(threadId: String, cursorId: String?): List<MessageEntity>
 
-    @Query("SELECT * FROM messages WHERE threadId = :threadId AND status = 'COMPLETE' ORDER BY createdAt ASC, rowid ASC")
+    @Query("SELECT * FROM messages WHERE threadId = :threadId AND status = 'COMPLETE' AND activeVersion = 1 ORDER BY createdAt ASC, rowid ASC")
     suspend fun listCompleteByThread(threadId: String): List<MessageEntity>
 
     /** 游标之后有效消息的 Token 粗略和（按字符长度近似），用于增量摘要阈值判断。 */
@@ -119,6 +160,45 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE threadId = :threadId AND status = 'STREAMING'")
     suspend fun listStreaming(threadId: String): List<MessageEntity>
+
+    /**
+     * 消息级全文搜索（参数化 LIKE，覆盖正文与推理内容），按时间倒序分页。
+     * 仅返回当前活跃版本（activeVersion = 1）的消息，避免同一回复的旧版本干扰结果。
+     */
+    @Query(
+        "SELECT id, threadId, senderType, senderFriendId, content, status, createdAt, " +
+            "substr(content, MAX(1, instr(lower(content), lower(:query)) - 30), 120) AS snippet " +
+            "FROM messages WHERE activeVersion = 1 AND status <> 'STREAMING' AND " +
+            "(:threadId IS NULL OR threadId = :threadId) AND " +
+            "(:fromTime IS NULL OR createdAt >= :fromTime) AND " +
+            "(:toTime IS NULL OR createdAt <= :toTime) AND " +
+            "(content LIKE '%' || :escaped || '%' ESCAPE '\\' OR COALESCE(reasoningContent, '') LIKE '%' || :escaped || '%' ESCAPE '\\') " +
+            "ORDER BY createdAt DESC LIMIT :limit OFFSET :offset"
+    )
+    suspend fun search(
+        query: String,
+        escaped: String,
+        threadId: String?,
+        fromTime: Long?,
+        toTime: Long?,
+        limit: Int,
+        offset: Int,
+    ): List<MessageSearchRow>
+
+    /** 搜索命中总数（用于分页与是否还有更多）。 */
+    @Query(
+        "SELECT COUNT(*) FROM messages WHERE activeVersion = 1 AND status <> 'STREAMING' AND " +
+            "(:threadId IS NULL OR threadId = :threadId) AND " +
+            "(:fromTime IS NULL OR createdAt >= :fromTime) AND " +
+            "(:toTime IS NULL OR createdAt <= :toTime) AND " +
+            "(content LIKE '%' || :escaped || '%' ESCAPE '\\' OR COALESCE(reasoningContent, '') LIKE '%' || :escaped || '%' ESCAPE '\\')"
+    )
+    suspend fun searchCount(
+        escaped: String,
+        threadId: String?,
+        fromTime: Long?,
+        toTime: Long?,
+    ): Int
 
     @Upsert
     suspend fun upsert(entity: MessageEntity)
