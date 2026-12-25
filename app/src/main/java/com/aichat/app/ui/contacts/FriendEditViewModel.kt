@@ -8,7 +8,13 @@ import com.aichat.app.data.avatar.AvatarRefs
 import com.aichat.app.data.avatar.AvatarStore
 import com.aichat.app.data.repository.FriendRepository
 import com.aichat.app.data.repository.ProviderRepository
+import com.aichat.app.data.repository.RoleCapabilityRepository
 import com.aichat.app.domain.model.ProviderConfig
+import com.aichat.app.domain.role.CapabilityIds
+import com.aichat.app.domain.role.RoleCapabilityPolicy
+import com.aichat.app.domain.role.RoleCapabilityRegistry
+import com.aichat.app.domain.role.RoleTemplate
+import com.aichat.app.domain.role.RoleTemplateRegistry
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +47,10 @@ data class FriendEditUiState(
     val ttsVoice: String = "",
     val ttsRateText: String = "",
     val autoRead: Boolean = false,
+    /** 角色模板来源（仅显示/初始参考，不约束能力）。 */
+    val templateId: String? = null,
+    /** 当前勾选启用的能力 ID（只含已实现能力；始终启用能力不在其中）。 */
+    val enabledCapabilities: Set<String> = emptySet(),
     val providers: List<ProviderConfig> = emptyList(),
     val isImportingAvatar: Boolean = false,
     val errorMessage: String? = null,
@@ -49,18 +59,38 @@ data class FriendEditUiState(
     val exportedConfig: String? = null,
 ) {
     val hasImageAvatar: Boolean get() = AvatarRefs.isImageRef(avatar)
+
+    val templates: List<RoleTemplate> get() = RoleTemplateRegistry.templates
+
+    /** 可开关的能力（已实现、非始终启用）。 */
+    val toggleableCapabilities get() = RoleCapabilityRegistry.available.filter { !it.alwaysEnabled }
+
+    /** 规划中、尚未实现的能力（只展示，不提供开关）。 */
+    val plannedCapabilities get() = RoleCapabilityRegistry.planned
+
+    val templateTitle: String? get() = RoleTemplateRegistry.titleOf(templateId)
 }
 
 @HiltViewModel
 class FriendEditViewModel @Inject constructor(
     private val friendRepository: FriendRepository,
     private val providerRepository: ProviderRepository,
+    private val capabilityRepository: RoleCapabilityRepository,
     private val avatarStore: AvatarStore,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val friendId: String? = savedStateHandle.get<String>("id")?.takeIf { it.isNotBlank() && it != "null" }
 
-    private val _state = MutableStateFlow(FriendEditUiState(isNew = friendId == null, friendId = friendId))
+    private val _state = MutableStateFlow(
+        FriendEditUiState(
+            isNew = friendId == null,
+            friendId = friendId,
+            // 新建好友默认通用模板：只启用已实现能力（聊天 + 长期记忆）。
+            enabledCapabilities = RoleCapabilityRegistry.defaultEnabledForTemplate(if (friendId == null) GENERAL_TEMPLATE else null)
+                .filterNot { it in RoleCapabilityRegistry.alwaysEnabledIds() }
+                .toSet(),
+        )
+    )
     val state: StateFlow<FriendEditUiState> = _state.asStateFlow()
 
     /** 加载好友时记录的原始头像；保存时若已更换则清理旧文件。 */
@@ -76,6 +106,9 @@ class FriendEditViewModel @Inject constructor(
             val friend = friendRepository.get(friendId)
             if (friend != null) {
                 originalAvatar = friend.avatar
+                val enabled = capabilityRepository.enabledFor(friendId)
+                    .filterNot { it in RoleCapabilityRegistry.alwaysEnabledIds() }
+                    .toSet()
                 _state.update {
                     it.copy(
                         name = friend.name,
@@ -97,6 +130,8 @@ class FriendEditViewModel @Inject constructor(
                         ttsVoice = friend.ttsVoice.orEmpty(),
                         ttsRateText = friend.ttsRate?.toString().orEmpty(),
                         autoRead = friend.autoRead,
+                        templateId = friend.templateId,
+                        enabledCapabilities = enabled,
                     )
                 }
             }
@@ -122,6 +157,45 @@ class FriendEditViewModel @Inject constructor(
     fun onTtsVoiceChange(v: String) = _state.update { it.copy(ttsVoice = v) }
     fun onTtsRateChange(v: String) = _state.update { it.copy(ttsRateText = v) }
     fun onAutoReadChange(v: Boolean) = _state.update { it.copy(autoRead = v) }
+
+    /**
+     * 选择角色模板（仅新建时可应用）：填入建议人设与初始能力，用户仍可任意修改。
+     * 不覆盖已有好友。
+     */
+    fun applyTemplate(templateId: String) {
+        val template = RoleTemplateRegistry.find(templateId) ?: return
+        val defaults = RoleCapabilityRegistry.defaultEnabledForTemplate(templateId)
+            .filterNot { it in RoleCapabilityRegistry.alwaysEnabledIds() }
+            .toSet()
+        _state.update { s ->
+            if (!s.isNew) return@update s
+            s.copy(
+                templateId = template.id,
+                avatar = template.avatar,
+                name = template.suggestedName.ifBlank { s.name },
+                signature = template.signature,
+                systemPrompt = template.systemPrompt,
+                greeting = template.greeting,
+                callSelf = template.callSelf.orEmpty(),
+                callUser = template.callUser.orEmpty(),
+                speakingStyle = template.speakingStyle.orEmpty(),
+                replyLength = template.replyLength.orEmpty(),
+                backgroundStory = template.backgroundStory.orEmpty(),
+                enabledCapabilities = defaults,
+            )
+        }
+    }
+
+    /** 开关一项已实现能力；始终启用能力不可关闭。 */
+    fun toggleCapability(capabilityId: String) {
+        val spec = RoleCapabilityRegistry.spec(capabilityId) ?: return
+        if (spec.alwaysEnabled) return
+        if (spec.status != com.aichat.app.domain.role.CapabilityStatus.AVAILABLE) return
+        _state.update { s ->
+            val next = if (capabilityId in s.enabledCapabilities) s.enabledCapabilities - capabilityId else s.enabledCapabilities + capabilityId
+            s.copy(enabledCapabilities = next)
+        }
+    }
 
     /** 从相册选图后调用：解码压缩并保存到私有目录。 */
     fun onImagePicked(uri: Uri) {
@@ -170,7 +244,11 @@ class FriendEditViewModel @Inject constructor(
                     ttsVoice = s.ttsVoice,
                     ttsRate = s.ttsRateText.toFloatOrNull()?.coerceIn(0.5f, 2.0f),
                     autoRead = s.autoRead,
-                )
+                    templateId = s.templateId,
+                ).also { saved ->
+                    // 能力配置随保存写入（新建时补上始终启用能力；编辑时保留当前开关）。
+                    capabilityRepository.save(saved.id, RoleCapabilityPolicy.effective(s.enabledCapabilities))
+                }
             }.onSuccess {
                 // 旧图片头像已不再被引用时删除，避免残留文件。
                 val old = originalAvatar
@@ -200,5 +278,9 @@ class FriendEditViewModel @Inject constructor(
             if (copy == null) _state.update { it.copy(errorMessage = "克隆失败") }
             else onCloned(copy.id)
         }
+    }
+
+    private companion object {
+        const val GENERAL_TEMPLATE = "general"
     }
 }

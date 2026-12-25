@@ -162,4 +162,23 @@ class ContextBuilderTest {
         assertTrue(TokenEstimator.estimate(truncated) <= 60)
         assertTrue(truncated.endsWith("…[内容过长已截断]"))
     }
+
+    @Test
+    fun `capability prompt is appended to system message when provided`() {
+        val result = ContextBuilder.buildPrivate(
+            friend = friend(),
+            history = history(2),
+            userMessage = "出题",
+            capabilityPrompt = "【互动卡片：随堂练习】……",
+            budgetTokens = 10_000,
+        )
+        val system = result.messages.first().text
+        assertTrue(system.contains("【互动卡片：随堂练习】"))
+    }
+
+    @Test
+    fun `empty capability prompt does not change system message`() {
+        val result = ContextBuilder.buildPrivate(friend(), history(2), "q", budgetTokens = 10_000)
+        assertFalse(result.messages.first().text.contains("【互动卡片"))
+    }
 }

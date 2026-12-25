@@ -6,6 +6,8 @@ import kotlinx.serialization.Serializable
  * 备份文件格式（JSON）。故意不包含 API Key——密钥只存在 Keystore 加密的 DataStore 中，
  * 导出/导入后需要用户重新填写。schemaVersion 用于未来兼容迁移。
  * v2 增加：ModelConfig、Provider 明文授权、消息 requestId、记忆重要度、会话摘要模型、设置快照。
+ * v5 增加：角色能力开关（FriendCapability）、消息互动卡片（MessageCard）与模板来源；
+ * 卡片恢复只还原状态，不自动重放任何历史动作。
  */
 @Serializable
 data class BackupFile(
@@ -21,11 +23,40 @@ data class BackupFile(
     val settings: BackupSettings? = null,
     val favorites: List<BackupFavorite> = emptyList(),
     val attachments: List<BackupAttachment> = emptyList(),
+    val friendCapabilities: List<BackupFriendCapability> = emptyList(),
+    val messageCards: List<BackupMessageCard> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 4
+        const val SCHEMA_VERSION = 5
     }
 }
+
+@Serializable
+data class BackupFriendCapability(
+    val friendId: String,
+    val capabilityId: String,
+    val enabled: Boolean = true,
+    val configVersion: Int = 1,
+    val configJson: String? = null,
+    val updatedAt: Long = 0,
+)
+
+@Serializable
+data class BackupMessageCard(
+    val cardId: String,
+    val messageId: String,
+    val threadId: String,
+    val ownerFriendId: String? = null,
+    val type: String,
+    val schemaVersion: Int = 1,
+    val payloadJson: String,
+    val state: String = "PENDING",
+    val resultJson: String? = null,
+    val businessRef: String? = null,
+    val sourceActionId: String? = null,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+)
 
 @Serializable
 data class BackupAttachment(
@@ -124,6 +155,7 @@ data class BackupFriend(
     val ttsVoice: String? = null,
     val ttsRate: Float? = null,
     val autoRead: Boolean = false,
+    val templateId: String? = null,
 )
 
 @Serializable
@@ -201,6 +233,8 @@ data class BackupStats(
     val memories: Int = 0,
     val modelConfigs: Int = 0,
     val attachments: Int = 0,
+    val cards: Int = 0,
+    val capabilities: Int = 0,
     val mediaFiles: Int = 0,
     val skippedStaleStreaming: Int = 0,
     val overwritten: Int = 0,

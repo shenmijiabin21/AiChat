@@ -28,6 +28,10 @@ data class FriendConfigExport(
     val ttsVoice: String? = null,
     val ttsRate: Float? = null,
     val autoRead: Boolean = false,
+    /** 角色模板来源；仅用于显示来源，不约束能力。 */
+    val templateId: String? = null,
+    /** 好友启用的能力 ID 集合（只含开关，不含心情/学习/待办等私密业务数据）；旧配置包为 null。 */
+    val capabilities: List<String>? = null,
 ) {
     companion object {
         fun fromEntity(entity: FriendEntity): FriendConfigExport = FriendConfigExport(
@@ -50,6 +54,7 @@ data class FriendConfigExport(
             ttsVoice = entity.ttsVoice,
             ttsRate = entity.ttsRate,
             autoRead = entity.autoRead,
+            templateId = entity.templateId,
         )
     }
 }
@@ -69,5 +74,5 @@ object FriendConfigCodec {
         json.decodeFromString<FriendConfigExport>(raw)
     }.getOrNull()?.takeIf { it.schemaVersion <= CURRENT_SCHEMA_VERSION && it.name.isNotBlank() }
 
-    private const val CURRENT_SCHEMA_VERSION = 1
+    private const val CURRENT_SCHEMA_VERSION = 2
 }

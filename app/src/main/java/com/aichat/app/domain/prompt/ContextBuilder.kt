@@ -66,6 +66,8 @@ object ContextBuilder {
         includeHistoryImages: Boolean = false,
         /** 当前这轮用户消息 id：即使未开启历史图片，其自身图片也始终附带。 */
         currentImageMessageId: String? = null,
+        /** 当前角色已启用且任务相关的能力说明（卡片协议等）；空串表示无。 */
+        capabilityPrompt: String = "",
     ): ContextResult {
         val systemText = buildString {
             append(
@@ -84,6 +86,9 @@ object ContextBuilder {
             if (!summary.isNullOrBlank()) {
                 append("\n\n【早期对话摘要】\n")
                 append(summary)
+            }
+            if (capabilityPrompt.isNotBlank()) {
+                append("\n\n").append(capabilityPrompt)
             }
         }
         val usable = history

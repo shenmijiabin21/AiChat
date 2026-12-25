@@ -40,13 +40,15 @@ class ChatRepository @Inject constructor(
     private val tx: TransactionRunner,
     private val attachmentDao: com.aichat.app.data.local.AttachmentDao = com.aichat.app.data.local.AttachmentDaoStub,
     private val attachmentStore: com.aichat.app.data.attachment.AttachmentStore? = null,
+    private val messageCardRepository: MessageCardRepository? = null,
 ) {
     val threads: Flow<List<ChatThread>> = threadDao.observeAll().map { list -> list.map { it.toDomain() } }
 
     fun messages(threadId: String): Flow<List<Message>> =
         messageDao.observeByThread(threadId).map { list ->
             val attachments = attachmentDao.listByMessages(list.map { it.id }).groupBy { it.messageId }
-            list.map { entity -> entity.toDomain(attachments[entity.id].orEmpty()) }
+            val cards = messageCardRepository?.cardsForMessages(list.map { it.id }).orEmpty()
+            list.map { entity -> entity.toDomain(attachments[entity.id].orEmpty(), cards[entity.id].orEmpty()) }
         }
 
     suspend fun thread(threadId: String): ChatThread? = threadDao.findById(threadId)?.toDomain()
@@ -136,6 +138,7 @@ class ChatRepository @Inject constructor(
         if (thread.kind != com.aichat.app.domain.model.ThreadKind.TOPIC) return@run
         val attachmentPaths = attachmentDao.pathsByThread(threadId)
         attachmentDao.deleteByThread(threadId)
+        messageCardRepository?.deleteByThread(threadId)
         messageDao.deleteByThread(threadId)
         favoriteDao.deleteByThread(threadId)
         threadDao.delete(threadId)
@@ -152,6 +155,7 @@ class ChatRepository @Inject constructor(
         threads.forEach { thread ->
             val attachmentPaths = attachmentDao.pathsByThread(thread.id)
             attachmentDao.deleteByThread(thread.id)
+            messageCardRepository?.deleteByThread(thread.id)
             messageDao.deleteByThread(thread.id)
             favoriteDao.deleteByThread(thread.id)
             threadDao.delete(thread.id)
@@ -167,8 +171,10 @@ class ChatRepository @Inject constructor(
     /** 消息的 rowid（用于分页游标与定位跳转）；不存在返回 null。 */
     suspend fun rowIdOf(messageId: String): Long? = messageDao.rowIdOf(messageId)
 
-    suspend fun listMessages(threadId: String): List<Message> = messageDao.listByThread(threadId).map {
-        it.toDomain(attachmentDao.listByMessage(it.id))
+    suspend fun listMessages(threadId: String): List<Message> {
+        val entities = messageDao.listByThread(threadId)
+        val cards = messageCardRepository?.cardsForMessages(entities.map { it.id }).orEmpty()
+        return entities.map { it.toDomain(attachmentDao.listByMessage(it.id), cards[it.id].orEmpty()) }
     }
 
     suspend fun listMessageEntities(threadId: String): List<MessageEntity> = messageDao.listByThread(threadId)
@@ -418,8 +424,17 @@ class ChatRepository @Inject constructor(
             updatedAt = now,
         )
         if (settled == 0) return@run false
+        // 完成态的 AI 回复：解析受控卡片并从正文移除卡片代码块，避免原始 JSON 干扰阅读。
+        var finalContent = content
+        if (status == MessageStatus.COMPLETE && existing.senderType == MessageSender.FRIEND.name && messageCardRepository != null) {
+            val ownerFriendId = existing.senderFriendId ?: threadDao.findById(existing.threadId)?.friendId
+            finalContent = messageCardRepository.ingestFromAssistantMessage(messageId, content, ownerFriendId)
+            if (finalContent != content) {
+                messageDao.updateContent(messageId, finalContent, now)
+            }
+        }
         val updated = existing.copy(
-            content = content,
+            content = finalContent,
             reasoningContent = reasoning,
             status = status.name,
             errorMessage = errorMessage,
@@ -529,6 +544,7 @@ class ChatRepository @Inject constructor(
             val inCompressed = existing != null && messageDao.isInCompressedRange(threadId, messageId, cursor) > 0
             val paths = attachmentDao.listByMessage(messageId).map { it.filePath }
             attachmentDao.deleteByMessage(messageId)
+            messageCardRepository?.deleteByMessage(messageId)
             messageDao.delete(messageId)
             if (inCompressed) threadDao.clearSummary(threadId)
             rebuildPreview(threadId)
@@ -570,6 +586,7 @@ class ChatRepository @Inject constructor(
         val removedPaths = tx.run {
             val paths = attachmentDao.pathsByThread(threadId)
             attachmentDao.deleteByThread(threadId)
+            messageCardRepository?.deleteByThread(threadId)
             messageDao.deleteByThread(threadId)
             threadDao.updatePreviewAndUnread(threadId, "", System.currentTimeMillis(), incrementUnread = false)
             threadDao.markRead(threadId)
@@ -674,7 +691,10 @@ class ChatRepository @Inject constructor(
         includeHistoryImages = includeHistoryImages,
     )
 
-    private fun MessageEntity.toDomain(attachments: List<com.aichat.app.data.local.AttachmentEntity> = emptyList()) = Message(
+    private fun MessageEntity.toDomain(
+        attachments: List<com.aichat.app.data.local.AttachmentEntity> = emptyList(),
+        cards: List<com.aichat.app.domain.card.MessageCard> = emptyList(),
+    ) = Message(
         id = id, threadId = threadId, senderType = MessageSender.fromName(senderType),
         senderFriendId = senderFriendId, contentType = contentType, content = content,
         attachmentsJson = attachmentsJson, reasoningContent = reasoningContent,
@@ -684,6 +704,7 @@ class ChatRepository @Inject constructor(
         replyGroupId = replyGroupId, variantIndex = variantIndex,
         activeVersion = activeVersion, quoteMessageId = quoteMessageId,
         attachments = attachments.map { it.toDomain() },
+        cards = cards,
     )
 
     private fun com.aichat.app.data.local.AttachmentEntity.toDomain() = MessageAttachment(

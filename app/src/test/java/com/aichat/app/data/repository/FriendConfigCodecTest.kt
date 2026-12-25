@@ -46,4 +46,30 @@ class FriendConfigCodecTest {
         assertNull(FriendConfigCodec.decode("""{"schemaVersion":1}"""))
         assertNull(FriendConfigCodec.decode("""{"schemaVersion":99,"name":"x"}"""))
     }
+
+    @Test
+    fun `capabilities and template id round trip without private data`() {
+        val withCapabilities = FriendConfigExport.fromEntity(entity).copy(
+            templateId = "tutor",
+            capabilities = listOf("core.chat", "study.quiz"),
+        )
+        val json = FriendConfigCodec.encode(withCapabilities)
+        val decoded = FriendConfigCodec.decode(json)
+        assertNotNull(decoded)
+        assertEquals("tutor", decoded!!.templateId)
+        assertEquals(listOf("core.chat", "study.quiz"), decoded.capabilities)
+        // 配置包不含私密业务数据字段。
+        assert(!json.contains("moodEntry", ignoreCase = true))
+        assert(!json.contains("todoItem", ignoreCase = true))
+        assert(!json.contains("studyAttempt", ignoreCase = true))
+    }
+
+    @Test
+    fun `legacy config without capabilities decodes with null capabilities`() {
+        val legacy = """{"schemaVersion":1,"name":"旧好友","systemPrompt":"你好"}"""
+        val decoded = FriendConfigCodec.decode(legacy)
+        assertNotNull(decoded)
+        assertNull(decoded!!.capabilities)
+        assertNull(decoded.templateId)
+    }
 }

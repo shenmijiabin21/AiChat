@@ -29,4 +29,5 @@ internal fun FriendEntity.toDomain() = Friend(
     ttsVoice = ttsVoice,
     ttsRate = ttsRate,
     autoRead = autoRead,
+    templateId = templateId,
 )

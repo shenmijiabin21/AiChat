@@ -415,6 +415,23 @@ fun ChatScreen(
                             onSkipMember = { message.senderFriendId?.let(viewModel::skipGroupMember) },
                             onOpenImage = { ref -> previewImage = AttachmentRefs.fileName(ref)?.let { File(File(context.filesDir, AttachmentRefs.DIR), it) } },
                         )
+                        // 互动卡片：挂载在消息下方，可操作状态由能力/消息版本/处理状态门控。
+                        if (message.cards.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = if (message.isUser) 0.dp else 42.dp, top = 4.dp),
+                                horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start,
+                            ) {
+                                message.cards.forEach { card ->
+                                    MessageCardView(
+                                        card = card,
+                                        gate = viewModel.cardGate(card),
+                                        onSubmitQuiz = viewModel::submitQuizChoice,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -504,6 +521,32 @@ fun ChatScreen(
                                 Icon(Icons.Filled.Close, contentDescription = "移除图片", tint = Color.White, modifier = Modifier.size(14.dp))
                             }
                         }
+                    }
+                }
+            }
+
+            // 角色能力快捷入口：仅私聊且好友启用了对应已实现能力时显示；点击只填入提示，不自动发送。
+            val quickActions = if (state.isGroup) emptyList() else {
+                com.aichat.app.domain.role.RoleQuickActions.forEnabled(state.enabledCapabilities)
+            }
+            if (quickActions.isNotEmpty() && !state.isGenerating) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    quickActions.forEach { action ->
+                        Text(
+                            text = action.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = glass.accent,
+                            modifier = Modifier
+                                .glass(RoundedCornerShape(16.dp), elevation = 0.dp)
+                                .clickable { viewModel.applyQuickPrompt(action.prompt) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
                     }
                 }
             }

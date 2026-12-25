@@ -37,6 +37,9 @@ import com.aichat.app.domain.prompt.GroupPromptBuilder
 import com.aichat.app.domain.prompt.HistoryImageLoader
 import com.aichat.app.domain.prompt.MemoryRecall
 import com.aichat.app.domain.prompt.MessageContentCodec
+import com.aichat.app.domain.role.CapabilityPrompt
+import com.aichat.app.domain.role.CardGate
+import com.aichat.app.domain.role.RoleCapabilityPolicy
 import com.aichat.app.domain.voice.SpeechTextSanitizer
 import com.aichat.app.domain.voice.SttProvider
 import com.aichat.app.domain.voice.SttResult
@@ -101,7 +104,15 @@ data class ChatUiState(
     val maxReplyPerRound: Int? = null,
     /** 群聊存在无效 @（如 @路人甲）时提示，不自动触发全员模型调用。 */
     val groupMentionNotice: String? = null,
+    /** 当前好友（私聊）实际启用的角色能力；用于快捷入口与卡片可操作状态。 */
+    val enabledCapabilities: Set<String> = emptySet(),
+    /** 群聊各成员的能力开关（按好友 id）；群聊卡片按所属成员的能力门控。 */
+    val capabilitiesByFriend: Map<String, Set<String>> = emptyMap(),
 ) {
+    /** 当前好友已启用的可用能力（按注册表顺序），用于聊天页快捷入口。 */
+    val activeCapabilities: List<com.aichat.app.domain.role.CapabilitySpec>
+        get() = com.aichat.app.domain.role.RoleCapabilityRegistry.available
+            .filter { com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(enabledCapabilities, it.id) && !it.alwaysEnabled }
     /**
      * 界面上展示的消息：只展示活跃版本；把内存中的流式内容覆盖到对应消息上，避免逐 token 写库。
      * 用派生字段在构造时算一次（配合 copy 时传入新值），避免在 getter 里每次重组都重新 map。
@@ -153,6 +164,8 @@ class ChatViewModel @Inject constructor(
     private val sttProvider: SttProvider,
     @AppSingleton private val generationManager: ChatGenerationManager,
     @ApplicationScope private val appScope: CoroutineScope,
+    private val capabilityRepository: com.aichat.app.data.repository.RoleCapabilityRepository,
+    private val cardRepository: com.aichat.app.data.repository.MessageCardRepository,
 ) : ViewModel() {
 
     private val entryArg: String = savedStateHandle.get<String>("threadId").orEmpty()
@@ -205,15 +218,25 @@ class ChatViewModel @Inject constructor(
             draftValue = thread?.draft.orEmpty()
             lastPersistedDraft = draftValue
             chatRepository.markRead(resolvedThreadId)
+            // 观察当前好友的能力开关：编辑页修改后聊天页即时更新；群聊各成员分别读取自己的配置。
+            if (!isGroup && friend != null) {
+                launch {
+                    capabilityRepository.observeEnabled(friend.id).collect { enabled ->
+                        _state.update { it.copy(enabledCapabilities = enabled) }
+                    }
+                }
+            }
             if (isGroup) {
                 launch {
                     groupRepository.groupDetail(resolvedThreadId).collect { detail ->
                         if (detail != null) {
+                            val capabilities = detail.members.associate { it.id to capabilityRepository.enabledFor(it.id) }
                             _state.update {
                                 it.copy(
                                     groupTitle = detail.title,
                                     groupMembers = detail.members,
                                     maxReplyPerRound = detail.maxReplyPerRound,
+                                    capabilitiesByFriend = capabilities,
                                 )
                             }
                         }
@@ -644,6 +667,45 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    // ---- 互动卡片（P3-02） ----
+
+    /**
+     * 判断一张卡片当前是否可操作（能力是否启用、消息是否活跃且完成、是否已处理）。
+     * 界面据此决定按钮可用状态与只读提示。
+     */
+    fun cardGate(card: com.aichat.app.domain.card.MessageCard): CardGate {
+        val message = _state.value.messages.firstOrNull { it.id == card.messageId }
+        val enabled = if (_state.value.isGroup) {
+            _state.value.capabilitiesByFriend[card.ownerFriendId.orEmpty()] ?: emptySet()
+        } else {
+            _state.value.enabledCapabilities
+        }
+        return RoleCapabilityPolicy.cardGate(card, message, enabled)
+    }
+
+    /** 提交选择题卡片答案：本地判分并持久化；重复点击/重建后再次提交由 actionId 幂等保护。 */
+    fun submitQuizChoice(cardId: String, selectedIndex: Int) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            when (val result = cardRepository.submitQuizChoice(cardId, selectedIndex)) {
+                is com.aichat.app.domain.card.CardActionResult.Invalid ->
+                    _state.update { it.copy(errorMessage = result.message) }
+                is com.aichat.app.domain.card.CardActionResult.ReadOnly ->
+                    _state.update { it.copy(errorMessage = result.reason) }
+                else -> Unit
+            }
+        }
+    }
+
+    /** 聊天页快捷动作：把提示模板填入输入框（不自动发送，由用户确认后再发送）。 */
+    fun applyQuickPrompt(prompt: String) {
+        if (prompt.isBlank()) return
+        val current = _state.value.input
+        val merged = if (current.isBlank()) prompt else "$current\n$prompt"
+        _state.update { it.copy(input = merged, errorMessage = null) }
+        draftValue = merged
+    }
+
     // ---- 会话导出（P1-05） ----
 
     private val _exportResult = MutableStateFlow<Pair<String, String>?>(null)
@@ -866,8 +928,11 @@ class ChatViewModel @Inject constructor(
     ): List<ChatMessage> {
         val config = chatRepository.modelConfig(ready.providerId, ready.model)
         val budget = ModelConfig.requestBudget(config)
-        // 话题可选择不共享好友记忆（仅保留全局记忆）；主私聊默认共享。
-        val memories = if (shareMemories) recallMemories(friendMemoryId, userMessage, ready) else emptyList()
+        val enabledCapabilities = capabilityRepository.enabledFor(friend.id)
+        // 话题可选择不共享好友记忆（仅保留全局记忆）；主私聊默认共享；关闭长期记忆能力后不再注入。
+        val memories = if (shareMemories && RoleCapabilityPolicy.canInjectMemories(enabledCapabilities)) {
+            recallMemories(friendMemoryId, userMessage, ready)
+        } else emptyList()
         return ContextBuilder.buildPrivate(
             friend = friend,
             history = historyBeforeUser,
@@ -881,6 +946,7 @@ class ChatViewModel @Inject constructor(
             historyAttachments = attachmentsByMessage,
             historyImageLoader = imageLoader,
             includeHistoryImages = includeHistoryImages,
+            capabilityPrompt = CapabilityPrompt.build(enabledCapabilities),
         ).messages
     }
 
@@ -973,12 +1039,16 @@ class ChatViewModel @Inject constructor(
         val currentUser = history.lastOrNull { it.senderType == MessageSender.USER.name }
         val currentUserMessageId = userMessageId ?: currentUser?.id
         val effectiveAttachments = if (gate.allowsVision()) attachments else emptyMap()
+        // 群聊各成员按自己的角色能力配置：关闭长期记忆不注入，启用随堂练习才附卡片协议。
+        val memberCapabilities = capabilityRepository.enabledFor(member.id)
         val context = GroupPromptBuilder.buildForMember(
             speaker = member,
             members = members,
             history = history,
             summary = summary,
-            memories = memoryRepository.recall(member.id, currentUser?.content.orEmpty(), budgetTokens = recallBudget),
+            memories = if (RoleCapabilityPolicy.canInjectMemories(memberCapabilities)) {
+                memoryRepository.recall(member.id, currentUser?.content.orEmpty(), budgetTokens = recallBudget)
+            } else emptyList(),
             userName = userName,
             budgetTokens = budget,
             summaryCursorId = summaryCursor,
@@ -986,6 +1056,7 @@ class ChatViewModel @Inject constructor(
             historyImageLoader = imageLoader,
             includeHistoryImages = thread?.includeHistoryImages ?: false,
             currentImageMessageId = currentUserMessageId,
+            capabilityPrompt = CapabilityPrompt.build(memberCapabilities),
         )
         val result = streamOne(
             requestId = requestId,
@@ -1098,8 +1169,10 @@ class ChatViewModel @Inject constructor(
             lastUiPushNanos = now
             val content = contentBuf.toString()
             val reasoning = reasoningBuf.toString()
+            // 流式阶段隐藏尚未闭合的卡片代码块，避免原始 JSON 在气泡里闪动；终态由卡片仓库解析并清理。
+            val visibleContent = com.aichat.app.domain.card.CardParser.stripBlocks(content)
             generationManager.update(initialSnapshot.copy(content = content, reasoning = reasoning))
-            _state.update { s -> s.copy(streamingContent = content, streamingReasoning = reasoning) }
+            _state.update { s -> s.copy(streamingContent = visibleContent, streamingReasoning = reasoning) }
         }
 
         var cancelled = false
@@ -1167,12 +1240,14 @@ class ChatViewModel @Inject constructor(
                         errorMessage = (outcome as? ReplyOutcome.Failed)?.message ?: it.errorMessage,
                     )
                 }
-                // 回复完成后按角色配置自动朗读；只朗读有实际内容的完整回复。
+                // 回复完成后按角色配置自动朗读；只朗读有实际内容的完整回复（卡片代码块不朗读）。
                 if (outcome is ReplyOutcome.Complete && outcome.content.isNotBlank()) {
+                    val spokenContent = com.aichat.app.domain.card.CardParser.stripBlocks(outcome.content)
+                    if (spokenContent.isBlank()) return@withContext
                     maybeAutoSpeak(
                         Message(
                             id = pending.id, threadId = pending.threadId, senderType = MessageSender.FRIEND,
-                            senderFriendId = speaker.id, content = outcome.content,
+                            senderFriendId = speaker.id, content = spokenContent,
                             status = MessageStatus.COMPLETE, createdAt = pending.createdAt,
                         )
                     )
@@ -1199,7 +1274,26 @@ class ChatViewModel @Inject constructor(
     fun setVisible(isVisible: Boolean) {
         visible = isVisible
         if (isVisible && threadId.isNotBlank() && !_state.value.invalidThread) {
-            viewModelScope.launch { chatRepository.markRead(threadId) }
+            viewModelScope.launch {
+                chatRepository.markRead(threadId)
+                refreshCapabilities()
+            }
+        }
+    }
+
+    /** 从好友编辑页返回后刷新能力开关（私聊与群聊成员），让快捷入口与卡片可操作状态同步。 */
+    private suspend fun refreshCapabilities() {
+        val groupMembers = _state.value.groupMembers
+        if (_state.value.isGroup) {
+            if (groupMembers.isNotEmpty()) {
+                val map = groupMembers.associate { it.id to capabilityRepository.enabledFor(it.id) }
+                _state.update { it.copy(capabilitiesByFriend = map) }
+            }
+        } else {
+            _state.value.friend?.let { friend ->
+                val enabled = capabilityRepository.enabledFor(friend.id)
+                _state.update { it.copy(enabledCapabilities = enabled) }
+            }
         }
     }
 

@@ -170,6 +170,10 @@ interface MessageDao {
     @Query("UPDATE messages SET content = :content, reasoningContent = :reasoning, updatedAt = :updatedAt WHERE id = :id AND status = 'STREAMING'")
     suspend fun updateStreamingCheckpoint(id: String, content: String, reasoning: String?, updatedAt: Long): Int
 
+    /** 完成终态后清理已提取卡片代码块的正文（只改内容与更新时间，不改变状态）。 */
+    @Query("UPDATE messages SET content = :content, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateContent(id: String, content: String, updatedAt: Long): Int
+
     @Query("SELECT * FROM messages WHERE threadId = :threadId AND status = 'STREAMING'")
     suspend fun listStreaming(threadId: String): List<MessageEntity>
 

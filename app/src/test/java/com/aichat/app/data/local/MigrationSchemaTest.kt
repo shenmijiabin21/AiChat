@@ -130,4 +130,56 @@ class MigrationSchemaTest {
         assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
         assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
     }
+
+    @Test
+    fun `migration 8 to 9 alters every new column of existing tables`() {
+        val v8Tables = tables(schema(8))
+        val v9Tables = tables(schema(9))
+        val migration = migrationsSource().substringAfter("MIGRATION_8_9").substringBefore("val all")
+
+        var checked = 0
+        v9Tables.forEach { (table, v9) ->
+            val v8 = v8Tables[table] ?: return@forEach // 新表单独检查
+            val added = v9.columns - v8.columns
+            added.forEach { column ->
+                checked++
+                assertTrue(
+                    "v9 new column `$table.$column` missing ALTER in MIGRATION_8_9",
+                    migration.contains("ALTER TABLE `$table` ADD COLUMN `$column`"),
+                )
+            }
+        }
+        assertTrue("v9 should add columns to existing tables", checked > 0)
+        assertTrue("expected new v9 column templateId", migration.contains("`templateId`"))
+    }
+
+    @Test
+    fun `migration 8 to 9 creates capability and card tables`() {
+        val v9Tables = tables(schema(9))
+        listOf("friend_capabilities", "message_cards", "card_action_receipts").forEach { table ->
+            assertTrue("v9 should define $table table", v9Tables.containsKey(table))
+        }
+        val migration = migrationsSource().substringAfter("MIGRATION_8_9").substringBefore("val all")
+        listOf("friend_capabilities", "message_cards", "card_action_receipts").forEach { table ->
+            assertTrue("CREATE TABLE IF NOT EXISTS `$table` missing", migration.contains("CREATE TABLE IF NOT EXISTS `$table`"))
+            v9Tables.getValue(table).columns.forEach { col ->
+                assertTrue("$table migration missing column `$col`", migration.contains("`$col`"))
+            }
+        }
+        listOf(
+            "index_friend_capabilities_friendId",
+            "index_message_cards_messageId",
+            "index_message_cards_threadId",
+            "index_card_action_receipts_cardId",
+        ).forEach { index ->
+            assertTrue("missing index $index", migration.contains(index))
+        }
+    }
+
+    @Test
+    fun `migration 8 to 9 does not drop tables or delete data`() {
+        val migration = migrationsSource().substringAfter("MIGRATION_8_9").substringBefore("val all")
+        assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
+        assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
+    }
 }

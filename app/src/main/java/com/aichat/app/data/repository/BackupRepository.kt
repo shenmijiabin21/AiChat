@@ -65,6 +65,9 @@ class BackupRepository @Inject constructor(
     private val attachmentDao: com.aichat.app.data.local.AttachmentDao = com.aichat.app.data.local.AttachmentDaoStub,
     private val attachmentChecker: com.aichat.app.data.attachment.AttachmentFileChecker =
         com.aichat.app.data.attachment.AttachmentFileChecker { false },
+    private val capabilityDao: com.aichat.app.data.local.FriendCapabilityDao = com.aichat.app.data.local.FriendCapabilityDaoStub,
+    private val cardDao: com.aichat.app.data.local.MessageCardDao = com.aichat.app.data.local.MessageCardDaoStub,
+    private val receiptDao: com.aichat.app.data.local.CardActionReceiptDao = com.aichat.app.data.local.CardActionReceiptDaoStub,
 ) {
     private val json = Json {
         prettyPrint = true
@@ -168,7 +171,7 @@ class BackupRepository @Inject constructor(
                 callUser = it.callUser, callSelf = it.callSelf, speakingStyle = it.speakingStyle,
                 replyLength = it.replyLength, backgroundStory = it.backgroundStory,
                 ttsLanguage = it.ttsLanguage, ttsVoice = it.ttsVoice, ttsRate = it.ttsRate,
-                autoRead = it.autoRead,
+                autoRead = it.autoRead, templateId = it.templateId,
             )
         }
         val threads = threadDao.listAll().map {
@@ -249,6 +252,21 @@ class BackupRepository @Inject constructor(
                 sizeBytes = it.sizeBytes, status = it.status, createdAt = it.createdAt,
             )
         }
+        val friendCapabilities = capabilityDao.listAll().map {
+            com.aichat.app.data.local.BackupFriendCapability(
+                friendId = it.friendId, capabilityId = it.capabilityId, enabled = it.enabled,
+                configVersion = it.configVersion, configJson = it.configJson, updatedAt = it.updatedAt,
+            )
+        }
+        val messageCards = cardDao.listAll().map {
+            com.aichat.app.data.local.BackupMessageCard(
+                cardId = it.cardId, messageId = it.messageId, threadId = it.threadId,
+                ownerFriendId = it.ownerFriendId, type = it.type, schemaVersion = it.schemaVersion,
+                payloadJson = it.payloadJson, state = it.state, resultJson = it.resultJson,
+                businessRef = it.businessRef, sourceActionId = it.sourceActionId,
+                createdAt = it.createdAt, updatedAt = it.updatedAt,
+            )
+        }
         return BackupFile(
             exportedAt = System.currentTimeMillis(),
             friends = friends,
@@ -261,6 +279,8 @@ class BackupRepository @Inject constructor(
             settings = settings,
             favorites = favorites,
             attachments = attachments,
+            friendCapabilities = friendCapabilities,
+            messageCards = messageCards,
         )
     }
 
@@ -334,6 +354,7 @@ class BackupRepository @Inject constructor(
                         replyLength = f.replyLength, backgroundStory = f.backgroundStory,
                         ttsLanguage = f.ttsLanguage, ttsVoice = f.ttsVoice, ttsRate = f.ttsRate,
                         autoRead = f.autoRead,
+                        templateId = f.templateId,
                     )
                 )
             }
@@ -480,6 +501,40 @@ class BackupRepository @Inject constructor(
                 )
             }
 
+            // 能力开关：只恢复配置，不触发任何自动调用；未知能力 ID 由策略层忽略。
+            val validCapabilities = file.friendCapabilities.filter { it.friendId in friendIds }
+            if (validCapabilities.isNotEmpty()) {
+                capabilityDao.upsertAll(
+                    validCapabilities.map {
+                        com.aichat.app.data.local.FriendCapabilityEntity(
+                            friendId = it.friendId, capabilityId = it.capabilityId,
+                            enabled = it.enabled, configVersion = it.configVersion,
+                            configJson = it.configJson, updatedAt = it.updatedAt,
+                        )
+                    }
+                )
+            }
+
+            // 互动卡片：只还原持久化状态与结果，不自动重放任何动作、不创建业务记录。
+            val validCardMessageIds = file.messages
+                .filter { it.threadId in threadIds && it.status == MessageStatus.COMPLETE.name }
+                .map { it.id }
+                .toSet()
+            val validCards = file.messageCards.filter { it.messageId in validCardMessageIds }
+            if (validCards.isNotEmpty()) {
+                cardDao.upsertAll(
+                    validCards.map {
+                        com.aichat.app.data.local.MessageCardEntity(
+                            cardId = it.cardId, messageId = it.messageId, threadId = it.threadId,
+                            ownerFriendId = it.ownerFriendId, type = it.type, schemaVersion = it.schemaVersion,
+                            payloadJson = it.payloadJson, state = it.state, resultJson = it.resultJson,
+                            businessRef = it.businessRef, sourceActionId = it.sourceActionId,
+                            createdAt = it.createdAt, updatedAt = it.updatedAt,
+                        )
+                    }
+                )
+            }
+
             BackupStats(
                 friends = file.friends.size,
                 threads = file.threads.size,
@@ -488,6 +543,8 @@ class BackupRepository @Inject constructor(
                 memories = file.memories.count { it.friendId in friendIds },
                 modelConfigs = file.modelConfigs.size,
                 attachments = attachmentCount,
+                cards = validCards.size,
+                capabilities = validCapabilities.size,
                 mediaFiles = mediaCount,
                 skippedStaleStreaming = skippedStale,
                 overwritten = overwritten,

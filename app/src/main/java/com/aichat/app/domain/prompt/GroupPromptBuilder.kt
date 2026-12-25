@@ -38,6 +38,8 @@ object GroupPromptBuilder {
         includeHistoryImages: Boolean = false,
         /** 当前这轮用户消息 id：其图片即使未开启历史图片也始终附带。 */
         currentImageMessageId: String? = null,
+        /** 当前发言成员已启用且任务相关的能力说明（卡片协议等）；空串表示无。 */
+        capabilityPrompt: String = "",
     ): ContextResult {
         val displayName = userName?.takeIf { it.isNotBlank() } ?: "用户"
         val friendsById = members.associateBy { it.id }
@@ -65,6 +67,9 @@ object GroupPromptBuilder {
             if (!summary.isNullOrBlank()) {
                 append("\n\n【早期对话摘要】\n")
                 append(summary)
+            }
+            if (capabilityPrompt.isNotBlank()) {
+                append("\n\n").append(capabilityPrompt)
             }
         }
         val systemMessage = ChatMessage.text(ChatRole.SYSTEM, systemText)

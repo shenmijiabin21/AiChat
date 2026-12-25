@@ -53,6 +53,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.aichat.app.R
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.aichat.app.ui.theme.glass
 import com.aichat.app.ui.theme.glassTextFieldColors
 import com.aichat.app.ui.components.FriendAvatar
 
@@ -81,6 +83,41 @@ fun FriendEditScreen(
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+                if (state.isNew) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("角色模板", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "模板只提供初始人设与建议能力，可自由修改；不会影响已有好友。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                state.templates.forEach { template ->
+                                    val selected = state.templateId == template.id
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { viewModel.applyTemplate(template.id) },
+                                        label = { Text("${template.avatar} ${template.title}") },
+                                    )
+                                }
+                            }
+                            state.templateId?.let { id ->
+                                com.aichat.app.domain.role.RoleTemplateRegistry.find(id)?.let { t ->
+                                    val planned = com.aichat.app.domain.role.RoleTemplateRegistry.plannedTitles(t)
+                                    Text(
+                                        text = t.description + if (planned.isNotEmpty()) "（尚未开放：${planned.joinToString("、")}）" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         FriendAvatar(avatar = state.avatar, size = 56.dp)
@@ -277,6 +314,57 @@ fun FriendEditScreen(
                             checked = state.autoRead,
                             onCheckedChange = viewModel::onAutoReadChange,
                         )
+                    }
+                }
+                item {
+                    Text("角色能力", style = MaterialTheme.typography.labelLarge)
+                }
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glass(RoundedCornerShape(18.dp), elevation = 0.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "关闭能力只隐藏入口并停止使用，不会删除已有记录。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        state.toggleableCapabilities.forEach { spec ->
+                            val enabled = spec.id in state.enabledCapabilities
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(spec.title, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        spec.description,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                androidx.compose.material3.Switch(
+                                    checked = enabled,
+                                    onCheckedChange = { viewModel.toggleCapability(spec.id) },
+                                )
+                            }
+                        }
+                        if (state.plannedCapabilities.isNotEmpty()) {
+                            Text(
+                                "尚未开放（v0.6.0 实现，当前不显示入口也不调用模型）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                state.plannedCapabilities.joinToString("、") { it.title },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 item {

@@ -35,6 +35,8 @@ class GroupRepository @Inject constructor(
     private val tx: com.aichat.app.data.local.TransactionRunner = com.aichat.app.data.local.DirectTransactionRunner,
     private val attachmentDao: com.aichat.app.data.local.AttachmentDao = com.aichat.app.data.local.AttachmentDaoStub,
     private val attachmentStore: com.aichat.app.data.attachment.AttachmentStore? = null,
+    private val messageCardDao: com.aichat.app.data.local.MessageCardDao = com.aichat.app.data.local.MessageCardDaoStub,
+    private val cardActionReceiptDao: com.aichat.app.data.local.CardActionReceiptDao = com.aichat.app.data.local.CardActionReceiptDaoStub,
 ) {
     fun groupDetail(threadId: String): Flow<GroupDetail?> =
         groupMemberDao.observeByThread(threadId).map { members ->
@@ -104,6 +106,8 @@ class GroupRepository @Inject constructor(
         val paths = tx.run {
             val removed = attachmentDao.pathsByThread(threadId)
             attachmentDao.deleteByThread(threadId)
+            cardActionReceiptDao.deleteByThread(threadId)
+            messageCardDao.deleteByThread(threadId)
             messageDao.deleteByThread(threadId)
             groupMemberDao.deleteByThread(threadId)
             threadDao.delete(threadId)

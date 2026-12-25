@@ -97,6 +97,15 @@ object AppModule {
     fun provideAttachmentDao(db: AiChatDatabase): com.aichat.app.data.local.AttachmentDao = db.attachmentDao()
 
     @Provides
+    fun provideFriendCapabilityDao(db: AiChatDatabase): com.aichat.app.data.local.FriendCapabilityDao = db.friendCapabilityDao()
+
+    @Provides
+    fun provideMessageCardDao(db: AiChatDatabase): com.aichat.app.data.local.MessageCardDao = db.messageCardDao()
+
+    @Provides
+    fun provideCardActionReceiptDao(db: AiChatDatabase): com.aichat.app.data.local.CardActionReceiptDao = db.cardActionReceiptDao()
+
+    @Provides
     @Singleton
     fun provideOpenAiCompatApi(client: OpenAiCompatClient): OpenAiCompatApi = client
 
@@ -152,8 +161,13 @@ object AppModule {
         friendDao: FriendDao,
         messageDao: MessageDao,
         tx: com.aichat.app.data.local.TransactionRunner,
+        messageCardDao: com.aichat.app.data.local.MessageCardDao,
+        cardActionReceiptDao: com.aichat.app.data.local.CardActionReceiptDao,
     ): com.aichat.app.data.repository.GroupRepository =
-        com.aichat.app.data.repository.GroupRepository(threadDao, groupMemberDao, friendDao, messageDao, tx)
+        com.aichat.app.data.repository.GroupRepository(
+            threadDao, groupMemberDao, friendDao, messageDao, tx,
+            messageCardDao = messageCardDao, cardActionReceiptDao = cardActionReceiptDao,
+        )
 
     @Provides
     fun provideFriendRepository(
@@ -165,6 +179,13 @@ object AppModule {
         groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
         tx: com.aichat.app.data.local.TransactionRunner,
         settingsStore: com.aichat.app.data.datastore.SettingsStore,
+        capabilityRepository: com.aichat.app.data.repository.RoleCapabilityRepository,
+        capabilityDao: com.aichat.app.data.local.FriendCapabilityDao,
+        messageCardDao: com.aichat.app.data.local.MessageCardDao,
+        cardActionReceiptDao: com.aichat.app.data.local.CardActionReceiptDao,
     ): com.aichat.app.data.repository.FriendRepository =
-        com.aichat.app.data.repository.FriendRepository(friendDao, threadDao, messageDao, memoryDao, avatarStore, groupMemberDao, tx, settingsStore)
+        com.aichat.app.data.repository.FriendRepository(
+            friendDao, threadDao, messageDao, memoryDao, avatarStore, groupMemberDao, tx, settingsStore,
+            capabilityRepository, capabilityDao, messageCardDao, cardActionReceiptDao,
+        )
 }

@@ -58,6 +58,8 @@ data class Friend(
     val ttsVoice: String? = null,
     val ttsRate: Float? = null,
     val autoRead: Boolean = false,
+    /** 创建时所用的角色模板 id（如 companion/tutor/steward）；仅用于显示来源。 */
+    val templateId: String? = null,
 )
 
 data class ChatThread(
@@ -122,6 +124,8 @@ data class Message(
     val quoteMessageId: String? = null,
     /** 图片附件（按时间顺序）；纯文本消息为空。 */
     val attachments: List<MessageAttachment> = emptyList(),
+    /** 消息下方挂载的结构化互动卡片（已校验、随消息版本持久化）。 */
+    val cards: List<com.aichat.app.domain.card.MessageCard> = emptyList(),
 ) {
     val isUser: Boolean get() = senderType == MessageSender.USER
     val hasAttachments: Boolean get() = attachments.isNotEmpty()

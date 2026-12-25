@@ -89,6 +89,11 @@ class BackupRepositoryTest {
             items[id] = existing.copy(content = content, reasoningContent = reasoning, updatedAt = updatedAt)
             return 1
         }
+        override suspend fun updateContent(id: String, content: String, updatedAt: Long): Int {
+            val existing = items[id] ?: return 0
+            items[id] = existing.copy(content = content, updatedAt = updatedAt)
+            return 1
+        }
         override suspend fun isInCompressedRange(threadId: String, messageId: String, cursorId: String?): Int {
             if (cursorId == null) return 0
             val order = items.values.filter { it.threadId == threadId }
@@ -282,6 +287,37 @@ class BackupRepositoryTest {
         attachmentDao = attachments,
     )
 
+    private class FakeCapabilityDao : com.aichat.app.data.local.FriendCapabilityDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.FriendCapabilityEntity>()
+        override fun observeByFriend(friendId: String): Flow<List<com.aichat.app.data.local.FriendCapabilityEntity>> =
+            flowOf(items.values.filter { it.friendId == friendId })
+        override suspend fun listByFriend(friendId: String) = items.values.filter { it.friendId == friendId }
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun find(friendId: String, capabilityId: String) = items["$friendId/$capabilityId"]
+        override suspend fun upsert(entity: com.aichat.app.data.local.FriendCapabilityEntity) {
+            items["${entity.friendId}/${entity.capabilityId}"] = entity
+        }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.FriendCapabilityEntity>) { items.forEach { upsert(it) } }
+        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.friendId == friendId } }
+    }
+
+    private class FakeCardDao : com.aichat.app.data.local.MessageCardDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.MessageCardEntity>()
+        override fun observeByThread(threadId: String): Flow<List<com.aichat.app.data.local.MessageCardEntity>> =
+            flowOf(items.values.filter { it.threadId == threadId })
+        override suspend fun listByThread(threadId: String) = items.values.filter { it.threadId == threadId }
+        override suspend fun listByMessage(messageId: String) = items.values.filter { it.messageId == messageId }
+        override suspend fun listByMessages(messageIds: List<String>) = items.values.filter { it.messageId in messageIds }
+        override suspend fun findById(cardId: String) = items[cardId]
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun countByMessage(messageId: String) = items.values.count { it.messageId == messageId }
+        override suspend fun upsert(entity: com.aichat.app.data.local.MessageCardEntity) { items[entity.cardId] = entity }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.MessageCardEntity>) { items.forEach { upsert(it) } }
+        override suspend fun settleIfPending(cardId: String, state: String, resultJson: String, updatedAt: Long): Int = 0
+        override suspend fun deleteByMessage(messageId: String) { items.values.removeAll { it.messageId == messageId } }
+        override suspend fun deleteByThread(threadId: String) { items.values.removeAll { it.threadId == threadId } }
+    }
+
     private fun newRepository(
         friends: FakeFriendDao = FakeFriendDao(),
         threads: FakeThreadDao = FakeThreadDao(),
@@ -292,6 +328,8 @@ class BackupRepositoryTest {
         modelConfigs: FakeModelConfigDao = FakeModelConfigDao(),
         favorites: FakeFavoriteDao = FakeFavoriteDao(),
         attachments: FakeAttachmentDao = FakeAttachmentDao(),
+        capabilities: FakeCapabilityDao = FakeCapabilityDao(),
+        cards: FakeCardDao = FakeCardDao(),
         mediaStore: BackupMediaStore? = null,
         avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
         attachmentChecker: com.aichat.app.data.attachment.AttachmentFileChecker = com.aichat.app.data.attachment.AttachmentFileChecker { false },
@@ -299,6 +337,7 @@ class BackupRepositoryTest {
         friends, threads, messages, providers, memories, groups, modelConfigs, favorites, DirectTransactionRunner,
         mediaStore = mediaStore, avatarChecker = avatarChecker,
         attachmentDao = attachments, attachmentChecker = attachmentChecker,
+        capabilityDao = capabilities, cardDao = cards,
     )
 
     private fun seed() {
@@ -620,5 +659,91 @@ class BackupRepositoryTest {
         val thread = targetThreads.items.getValue("t1")
         assertEquals(3, thread.maxReplyPerRound)
         assertTrue(thread.includeHistoryImages)
+    }
+
+    // ---- v0.5.0：角色能力与互动卡片备份 ----
+
+    @Test
+    fun `friend capabilities and templateId round trip through backup`() = runTest {
+        seed()
+        friends.items["f1"] = friends.items.getValue("f1").copy(templateId = "tutor")
+        val sourceCapabilities = FakeCapabilityDao().apply {
+            items["f1/study.quiz"] = com.aichat.app.data.local.FriendCapabilityEntity("f1", "study.quiz", true, 1, null, 10)
+        }
+        val source = newRepository(
+            friends = friends, threads = threads, messages = messages, providers = providers,
+            memories = memories, groups = groups, modelConfigs = modelConfigs, capabilities = sourceCapabilities,
+        )
+        val json = source.exportJson()
+        val targetFriends = FakeFriendDao()
+        val targetCapabilities = FakeCapabilityDao()
+        val target = newRepository(friends = targetFriends, capabilities = targetCapabilities)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertEquals(1, (result as BackupResult.Success).stats.capabilities)
+        assertEquals("tutor", targetFriends.items.getValue("f1").templateId)
+        assertTrue(targetCapabilities.items.containsKey("f1/study.quiz"))
+    }
+
+    @Test
+    fun `message cards round trip keep state and do not execute anything`() = runTest {
+        seed()
+        messages.items["m2"] = MessageEntity(
+            id = "m2", threadId = "t1", senderType = "FRIEND", senderFriendId = "f1",
+            content = "题目", status = "COMPLETE", createdAt = 4,
+        )
+        val sourceCards = FakeCardDao().apply {
+            items["c1"] = com.aichat.app.data.local.MessageCardEntity(
+                cardId = "c1", messageId = "m2", threadId = "t1", ownerFriendId = "f1",
+                type = "quiz_choice", schemaVersion = 1,
+                payloadJson = """{"question":"q","options":["a","b"],"correctIndex":0,"explanation":"","topic":""}""",
+                state = "PENDING", createdAt = 5, updatedAt = 5,
+            )
+        }
+        val source = newRepository(
+            friends = friends, threads = threads, messages = messages, providers = providers,
+            memories = memories, groups = groups, modelConfigs = modelConfigs, cards = sourceCards,
+        )
+        val json = source.exportJson()
+        val targetCards = FakeCardDao()
+        val target = newRepository(cards = targetCards)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertEquals(1, (result as BackupResult.Success).stats.cards)
+        val restored = targetCards.items.getValue("c1")
+        assertEquals("quiz_choice", restored.type)
+        assertEquals("PENDING", restored.state)
+    }
+
+    @Test
+    fun `orphan or unsafe cards are skipped and reported`() = runTest {
+        val json = """{"schemaVersion":5,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"threads":[{"id":"t1","type":"PRIVATE","friendId":"f1"}],""" +
+            """"messages":[{"id":"m1","threadId":"t1","senderType":"FRIEND","content":"题目","status":"COMPLETE","createdAt":1}],""" +
+            """"messageCards":[{"cardId":"c1","messageId":"m1","threadId":"t1","type":"quiz_choice","payloadJson":"{}"}, """ +
+            """{"cardId":"c2","messageId":"missing","threadId":"t1","type":"quiz_choice","payloadJson":"{}"}],""" +
+            """"friendCapabilities":[{"friendId":"missing","capabilityId":"study.quiz","enabled":true}]}"""
+        val targetCards = FakeCardDao()
+        val targetCapabilities = FakeCapabilityDao()
+        val target = newRepository(cards = targetCards, capabilities = targetCapabilities)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        val stats = (result as BackupResult.Success).stats
+        assertEquals(1, stats.cards)
+        assertTrue(targetCards.items.containsKey("c1"))
+        assertFalse(targetCards.items.containsKey("c2"))
+        assertTrue(targetCapabilities.items.isEmpty())
+        assertTrue(stats.warnings.any { it.contains("卡片") })
+        assertTrue(stats.warnings.any { it.contains("能力配置") })
+    }
+
+    @Test
+    fun `schema version 5 export is accepted and older backups remain compatible`() = runTest {
+        seed()
+        val json = repository.exportJson()
+        assertTrue(json.contains("\"schemaVersion\": 5"))
+        val old = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"旧友"}]}"""
+        val target = newRepository()
+        assertTrue(target.importJson(old) is BackupResult.Success)
     }
 }

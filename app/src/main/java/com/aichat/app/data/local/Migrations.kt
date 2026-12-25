@@ -180,5 +180,40 @@ object Migrations {
         }
     }
 
-    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+    /**
+     * 9（v0.5.0）：角色能力配置（好友 + 能力联合主键）、消息互动卡片与动作幂等回执。
+     * 只新增表，不改动既有好友/会话/消息数据；既有好友没有能力配置记录，
+     * 代码层按旧版默认（聊天 + 长期记忆）处理，不为已有好友自动开启新能力。
+     */
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `friend_capabilities` (`friendId` TEXT NOT NULL, `capabilityId` TEXT NOT NULL, " +
+                    "`enabled` INTEGER NOT NULL, `configVersion` INTEGER NOT NULL, `configJson` TEXT, `updatedAt` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`friendId`, `capabilityId`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_friend_capabilities_friendId` ON `friend_capabilities` (`friendId`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `message_cards` (`cardId` TEXT NOT NULL, `messageId` TEXT NOT NULL, " +
+                    "`threadId` TEXT NOT NULL, `ownerFriendId` TEXT, `type` TEXT NOT NULL, `schemaVersion` INTEGER NOT NULL, " +
+                    "`payloadJson` TEXT NOT NULL, `state` TEXT NOT NULL, `resultJson` TEXT, `businessRef` TEXT, " +
+                    "`sourceActionId` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`cardId`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_cards_messageId` ON `message_cards` (`messageId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_cards_threadId` ON `message_cards` (`threadId`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `card_action_receipts` (`actionId` TEXT NOT NULL, `cardId` TEXT NOT NULL, " +
+                    "`actionType` TEXT NOT NULL, `status` TEXT NOT NULL, `businessRef` TEXT, `createdAt` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`actionId`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_card_action_receipts_cardId` ON `card_action_receipts` (`cardId`)")
+
+            // 好友记录角色模板来源（仅显示用途，不约束能力）；既有好友为 NULL。
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `templateId` TEXT")
+        }
+    }
+
+    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
 }

@@ -34,4 +34,6 @@ data class FriendEntity(
     val ttsRate: Float? = null,
     /** 收到该好友的回复后是否自动朗读。 */
     val autoRead: Boolean = false,
+    /** 创建该好友时使用的角色模板 id（如 companion/tutor/steward）；仅用于显示来源，不约束能力。 */
+    val templateId: String? = null,
 )

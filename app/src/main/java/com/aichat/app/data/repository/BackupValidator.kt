@@ -28,6 +28,8 @@ object BackupValidator {
     const val MAX_MEMORIES = 50_000
     const val MAX_GROUP_MEMBERS = 50_000
     const val MAX_MODEL_CONFIGS = 20_000
+    const val MAX_CAPABILITIES = 50_000
+    const val MAX_MESSAGE_CARDS = 100_000
     const val MAX_MESSAGE_CHARS = 2_000_000
     const val MAX_FIELD_CHARS = 200_000
 
@@ -46,6 +48,8 @@ object BackupValidator {
         checkLimit("记忆", file.memories.size, MAX_MEMORIES)?.let { return BackupValidation.Invalid(it) }
         checkLimit("群成员", file.groupMembers.size, MAX_GROUP_MEMBERS)?.let { return BackupValidation.Invalid(it) }
         checkLimit("模型配置", file.modelConfigs.size, MAX_MODEL_CONFIGS)?.let { return BackupValidation.Invalid(it) }
+        checkLimit("能力配置", file.friendCapabilities.size, MAX_CAPABILITIES)?.let { return BackupValidation.Invalid(it) }
+        checkLimit("互动卡片", file.messageCards.size, MAX_MESSAGE_CARDS)?.let { return BackupValidation.Invalid(it) }
 
         val warnings = mutableListOf<String>()
 
@@ -68,6 +72,8 @@ object BackupValidator {
             ?.let { return BackupValidation.Invalid("消息 ${it.id.take(12)} 内容超出单条大小限制") }
         file.memories.firstOrNull { it.content.length > MAX_FIELD_CHARS }
             ?.let { return BackupValidation.Invalid("记忆内容超出大小限制") }
+        file.messageCards.firstOrNull { it.payloadJson.length > MAX_FIELD_CHARS || (it.resultJson?.length ?: 0) > MAX_FIELD_CHARS }
+            ?.let { return BackupValidation.Invalid("卡片 ${it.cardId.take(12)} 内容超出大小限制") }
 
         // 引用完整性：孤儿数据跳过而不是写入。
         val orphanMessages = file.messages.count { it.threadId !in threadIds }
@@ -76,6 +82,11 @@ object BackupValidator {
         if (orphanMembers > 0) warnings += "跳过 $orphanMembers 条无效群成员关系"
         val orphanMemories = file.memories.count { it.friendId !in friendIds }
         if (orphanMemories > 0) warnings += "跳过 $orphanMemories 条指向不存在好友的记忆"
+        val orphanCapabilities = file.friendCapabilities.count { it.friendId !in friendIds }
+        if (orphanCapabilities > 0) warnings += "跳过 $orphanCapabilities 条指向不存在好友的能力配置"
+        val messageIds = file.messages.map { it.id }.toSet()
+        val orphanCards = file.messageCards.count { it.messageId !in messageIds || it.threadId !in threadIds }
+        if (orphanCards > 0) warnings += "跳过 $orphanCards 张指向不存在消息的卡片"
         val orphanGroupMemberThreads = file.groupMembers.map { it.threadId }.toSet() - threadIds
         if (orphanGroupMemberThreads.isNotEmpty()) warnings += "跳过 ${orphanGroupMemberThreads.size} 个无效群成员引用"
 

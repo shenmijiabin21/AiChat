@@ -9,6 +9,8 @@ import com.aichat.app.data.local.ThreadEntity
 import com.aichat.app.domain.model.Friend
 import com.aichat.app.domain.model.MessageSender
 import com.aichat.app.domain.model.MessageStatus
+import com.aichat.app.domain.role.RoleCapabilityPolicy
+import com.aichat.app.domain.role.RoleCapabilityRegistry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
@@ -25,6 +27,10 @@ class FriendRepository @Inject constructor(
     private val groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
     private val tx: com.aichat.app.data.local.TransactionRunner = com.aichat.app.data.local.DirectTransactionRunner,
     private val settingsStore: com.aichat.app.data.datastore.SettingsStore? = null,
+    private val capabilityRepository: RoleCapabilityRepository? = null,
+    private val capabilityDao: com.aichat.app.data.local.FriendCapabilityDao = com.aichat.app.data.local.FriendCapabilityDaoStub,
+    private val messageCardDao: com.aichat.app.data.local.MessageCardDao = com.aichat.app.data.local.MessageCardDaoStub,
+    private val cardActionReceiptDao: com.aichat.app.data.local.CardActionReceiptDao = com.aichat.app.data.local.CardActionReceiptDaoStub,
 ) {
     val friends: Flow<List<Friend>> = friendDao.observeAll().map { list -> list.map { it.toDomain() } }
 
@@ -49,6 +55,8 @@ class FriendRepository @Inject constructor(
                 updatedAt = now,
             )
             friendDao.upsert(friend)
+            // 既有内置好友保持旧版默认能力（聊天 + 长期记忆），不自动开启新能力。
+            capabilityRepository?.ensureConfigured(friend.id, RoleCapabilityPolicy.legacyEnabled())
             val threadId = ensurePrivateThread(friend)
             if (preset.greeting.isNotBlank()) {
                 messageDao.upsert(
@@ -88,6 +96,8 @@ class FriendRepository @Inject constructor(
         ttsVoice: String? = null,
         ttsRate: Float? = null,
         autoRead: Boolean = false,
+        /** 新建好友时使用的角色模板 id；只用于决定新好友的初始能力与来源，不影响已有好友。 */
+        templateId: String? = null,
     ): Friend {
         val existing = id?.let { friendDao.findById(it) }
         val now = System.currentTimeMillis()
@@ -116,8 +126,14 @@ class FriendRepository @Inject constructor(
             ttsVoice = ttsVoice?.trim()?.takeIf { it.isNotBlank() },
             ttsRate = ttsRate?.takeIf { it > 0f },
             autoRead = autoRead,
+            templateId = templateId?.trim()?.takeIf { it.isNotBlank() } ?: existing?.templateId,
         )
         friendDao.upsert(entity)
+        if (existing == null) {
+            // 新建好友按模板给出初始能力；未指定模板时保持旧版默认（聊天 + 长期记忆）。
+            val initial = RoleCapabilityRegistry.defaultEnabledForTemplate(templateId)
+            capabilityRepository?.ensureConfigured(entity.id, initial)
+        }
         val threadId = ensurePrivateThread(entity)
         if (existing == null && greeting.isNotBlank()) {
             messageDao.upsert(
@@ -150,7 +166,13 @@ class FriendRepository @Inject constructor(
             createdAt = now,
             updatedAt = now,
         )
-        return save(entity = entity)
+        val sourceCapabilities = capabilityRepository?.enabledFor(sourceId)
+        val saved = save(entity = entity)
+        // 克隆复制来源好友当前启用的能力组合（不复制其聊天记录与记忆）。
+        if (sourceCapabilities != null) {
+            capabilityRepository?.save(saved.id, sourceCapabilities)
+        }
+        return saved
     }
 
     private suspend fun save(entity: FriendEntity): Friend {
@@ -173,16 +195,20 @@ class FriendRepository @Inject constructor(
     }
 
     /**
-     * 导出单个好友配置为 JSON（不含 API Key 与私密聊天/记忆）。
+     * 导出单个好友配置为 JSON（不含 API Key 与私密聊天/记忆，含能力开关与模板来源）。
      */
     suspend fun exportConfig(id: String): String? {
         val friend = friendDao.findById(id) ?: return null
-        val dto = FriendConfigExport.fromEntity(friend)
+        val enabled = capabilityRepository?.enabledFor(id)
+        val dto = FriendConfigExport.fromEntity(friend).copy(
+            capabilities = enabled?.toList()?.sorted(),
+        )
         return FriendConfigCodec.encode(dto)
     }
 
     /**
      * 导入好友配置：总是创建新好友（不改动已有好友），返回导入后的 Friend；解析失败返回 null。
+     * 配置包只含能力开关，不含心情/学习/待办等私密业务数据。
      */
     suspend fun importConfig(raw: String): Friend? {
         val dto = FriendConfigCodec.decode(raw) ?: return null
@@ -212,8 +238,15 @@ class FriendRepository @Inject constructor(
             ttsVoice = dto.ttsVoice,
             ttsRate = dto.ttsRate,
             autoRead = dto.autoRead,
+            templateId = dto.templateId,
         )
-        return save(entity)
+        val saved = save(entity)
+        if (dto.capabilities != null) {
+            capabilityRepository?.save(saved.id, dto.capabilities.toSet())
+        } else if (dto.templateId != null) {
+            capabilityRepository?.save(saved.id, RoleCapabilityRegistry.defaultEnabledForTemplate(dto.templateId))
+        }
+        return saved
     }
 
     /** 确保好友存在一个私聊线程，返回线程 id。 */
@@ -243,10 +276,13 @@ class FriendRepository @Inject constructor(
         tx.run {
             // 同一好友若存在多条私聊线程（历史数据），一并清理，避免孤儿消息。
             threadDao.listAll().filter { it.friendId == friend.id && it.type == "PRIVATE" }.forEach { thread ->
+                cardActionReceiptDao.deleteByThread(thread.id)
+                messageCardDao.deleteByThread(thread.id)
                 messageDao.deleteByThread(thread.id)
                 threadDao.delete(thread.id)
             }
             memoryDao.deleteByFriend(friend.id)
+            capabilityDao.deleteByFriend(friend.id)
             // 从所有群聊中移除该好友，避免群里残留已删除的成员。
             groupMemberDao.deleteByFriend(friend.id)
             friendDao.delete(friend.id)
