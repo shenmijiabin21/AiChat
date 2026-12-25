@@ -5,21 +5,30 @@ import okhttp3.Response
 import java.io.IOException
 
 /**
- * 按用户设置拦截明文 HTTP 请求：默认仅允许 HTTPS，只有「允许本地 HTTP」开关打开时才放行 http://。
- * OkHttp 拦截器是同步的，开关由 [setAllowCleartext] 在收集设置时更新（volatile）。
+ * 按请求拦截明文 HTTP：
+ * - 默认只允许 HTTPS；
+ * - 渠道 Base URL 显式开启「允许明文 HTTP」时，仅放行该渠道自己的主机（[CleartextPolicy]）；
+ * - 用户开启「允许本地 HTTP」时，放行 localhost / 回环 / 局域网地址（本机 Ollama 等）。
+ * 作为 network interceptor 安装，因此重定向后的每一次实际请求都会再次校验。
  */
 class CleartextGuard : Interceptor {
     @Volatile
-    private var allowCleartext: Boolean = false
+    private var allowLocal: Boolean = false
 
-    fun setAllowCleartext(allow: Boolean) {
-        allowCleartext = allow
+    fun setAllowCleartextLocal(allow: Boolean) {
+        allowLocal = allow
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (!allowCleartext && request.url.scheme == "http") {
-            throw IOException("已禁止明文 HTTP 请求：请在「我 → 允许本地 HTTP」中开启后再试")
+        val url = request.url
+        if (url.scheme == "http") {
+            val policy = request.tag(CleartextPolicy::class.java)
+            val allowedByProvider = policy != null && policy.allow && policy.host == url.host
+            val allowedByLocal = allowLocal && LocalHosts.isLocal(url.host)
+            if (!allowedByProvider && !allowedByLocal) {
+                throw IOException("已禁止明文 HTTP 请求：请先为该渠道开启「允许明文 HTTP」或开启「允许本地 HTTP」")
+            }
         }
         return chain.proceed(request)
     }

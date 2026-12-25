@@ -25,6 +25,14 @@ data class ProviderEditUiState(
     val hasSavedKey: Boolean = false,
     val modelIds: List<String> = emptyList(),
     val defaultModel: String? = null,
+    val allowCleartext: Boolean = false,
+    /** 当前选中模型的能力配置；未配置时为 null。 */
+    val modelConfig: com.aichat.app.domain.model.ModelConfig? = null,
+    val contextWindowText: String = "",
+    val maxOutputTokensText: String = "",
+    val supportsVision: Boolean? = null,
+    val supportsReasoning: Boolean? = null,
+    val supportsStreaming: Boolean? = null,
     val isLoading: Boolean = false,
     val isTesting: Boolean = false,
     val isFetchingModels: Boolean = false,
@@ -66,7 +74,29 @@ class ProviderEditViewModel @Inject constructor(
                 hasSavedKey = repository.hasApiKey(id),
                 modelIds = config.modelIds,
                 defaultModel = config.defaultModel,
+                allowCleartext = config.allowCleartext,
                 isLoading = false,
+            )
+        }
+        loadModelConfig(config.defaultModel)
+    }
+
+    private fun loadModelConfig(model: String?) = viewModelScope.launch {
+        val s = _state.value
+        val providerId = s.providerId ?: return@launch
+        if (model.isNullOrBlank()) {
+            _state.update { it.copy(modelConfig = null, contextWindowText = "", maxOutputTokensText = "", supportsVision = null, supportsReasoning = null, supportsStreaming = null) }
+            return@launch
+        }
+        val cfg = repository.modelConfig(providerId, model)
+        _state.update {
+            it.copy(
+                modelConfig = cfg,
+                contextWindowText = cfg?.contextWindow?.toString().orEmpty(),
+                maxOutputTokensText = cfg?.maxOutputTokens?.toString().orEmpty(),
+                supportsVision = cfg?.supportsVision,
+                supportsReasoning = cfg?.supportsReasoning,
+                supportsStreaming = cfg?.supportsStreaming,
             )
         }
     }
@@ -85,7 +115,16 @@ class ProviderEditViewModel @Inject constructor(
     fun onNameChange(value: String) = _state.update { it.copy(name = value) }
     fun onBaseUrlChange(value: String) = _state.update { it.copy(baseUrl = value) }
     fun onApiKeyChange(value: String) = _state.update { it.copy(apiKey = value.trim()) }
-    fun onDefaultModelChange(value: String?) = _state.update { it.copy(defaultModel = value) }
+    fun onDefaultModelChange(value: String?) {
+        _state.update { it.copy(defaultModel = value) }
+        loadModelConfig(value)
+    }
+    fun onAllowCleartextChange(value: Boolean) = _state.update { it.copy(allowCleartext = value) }
+    fun onContextWindowChange(value: String) = _state.update { it.copy(contextWindowText = value.filter { c -> c.isDigit() }) }
+    fun onMaxOutputTokensChange(value: String) = _state.update { it.copy(maxOutputTokensText = value.filter { c -> c.isDigit() }) }
+    fun onSupportsVisionChange(value: Boolean?) = _state.update { it.copy(supportsVision = value) }
+    fun onSupportsReasoningChange(value: Boolean?) = _state.update { it.copy(supportsReasoning = value) }
+    fun onSupportsStreamingChange(value: Boolean?) = _state.update { it.copy(supportsStreaming = value) }
     fun clearStatus() = _state.update { it.copy(statusMessage = null, errorMessage = null) }
 
     fun test() = viewModelScope.launch {
@@ -96,6 +135,7 @@ class ProviderEditViewModel @Inject constructor(
             baseUrl = s.baseUrl,
             apiKey = s.apiKey.takeIf { it.isNotBlank() },
             existingId = s.providerId,
+            allowCleartext = s.allowCleartext,
         )
         _state.update { cur ->
             when (result) {
@@ -152,7 +192,25 @@ class ProviderEditViewModel @Inject constructor(
                 apiKey = if (s.isNew || s.apiKey.isNotBlank()) s.apiKey else null,
                 modelIds = s.modelIds,
                 defaultModel = s.defaultModel,
+                allowCleartext = s.allowCleartext,
             )
+            // 保存当前默认模型的能力配置（仅当用户填了或选了任一能力项时写入）。
+            val model = s.defaultModel?.takeIf { it.isNotBlank() }
+            if (model != null && (s.contextWindowText.isNotBlank() || s.maxOutputTokensText.isNotBlank() ||
+                    s.supportsVision != null || s.supportsReasoning != null || s.supportsStreaming != null)
+            ) {
+                repository.saveModelConfig(
+                    com.aichat.app.domain.model.ModelConfig(
+                        providerId = saved.id,
+                        modelId = model,
+                        contextWindow = s.contextWindowText.toIntOrNull(),
+                        maxOutputTokens = s.maxOutputTokensText.toIntOrNull(),
+                        supportsVision = s.supportsVision,
+                        supportsReasoning = s.supportsReasoning,
+                        supportsStreaming = s.supportsStreaming,
+                    )
+                )
+            }
             _state.update {
                 it.copy(
                     isLoading = false,

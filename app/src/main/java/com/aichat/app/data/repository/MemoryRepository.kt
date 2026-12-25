@@ -4,8 +4,8 @@ import com.aichat.app.data.local.MemoryDao
 import com.aichat.app.data.local.MemoryEntity
 import com.aichat.app.domain.model.Memory
 import com.aichat.app.domain.model.MemorySource
+import com.aichat.app.domain.prompt.MemoryRecall
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 import javax.inject.Inject
@@ -22,20 +22,44 @@ class MemoryRepository @Inject constructor(
 
     suspend fun all(): List<Memory> = dao.listAll().map { it.toDomain() }
 
-    /** 当前启用的记忆，用于注入上下文。 */
+    /** 当前启用的记忆（未排序），用于上下文等需要全部文本的场景。 */
     suspend fun enabledTexts(friendId: String): List<String> =
-        dao.observeByFriend(friendId).first().filter { it.enabled }.map { it.content }
+        dao.listEnabledByFriend(friendId).map { it.content }
 
-    suspend fun add(friendId: String, content: String, source: MemorySource): Memory {
+    /**
+     * 按关键词、重要度、最近使用与预算召回记忆：去重后最多 [MemoryRecall.MAX_MEMORIES] 条；
+     * 被选中的记忆会更新最近使用时间与次数，供后续召回加权。
+     */
+    suspend fun recall(
+        friendId: String,
+        query: String,
+        budgetTokens: Int = MemoryRecall.DEFAULT_BUDGET_TOKENS,
+        now: Long = System.currentTimeMillis(),
+    ): List<String> {
+        val enabled = dao.listEnabledByFriend(friendId)
+        if (enabled.isEmpty()) return emptyList()
+        val deduped = MemoryRecall.dedupe(enabled)
+        val chosen = MemoryRecall.select(deduped, query, budgetTokens = budgetTokens, now = now)
+        if (chosen.isNotEmpty()) {
+            runCatching { dao.markUsed(chosen.map { it.id }, now) }
+        }
+        return chosen.map { it.content }
+    }
+
+    suspend fun add(friendId: String, content: String, source: MemorySource, importance: Int = 3): Memory {
         val now = System.currentTimeMillis()
+        val clean = content.trim()
+        // 同好友下相同内容的记忆不重复写入，保留原有重要度与使用记录。
+        dao.findByContent(friendId, clean)?.let { return it.toDomain() }
         val entity = MemoryEntity(
             id = UUID.randomUUID().toString(),
             friendId = friendId,
-            content = content.trim(),
+            content = clean,
             source = source.name,
             enabled = true,
             createdAt = now,
             updatedAt = now,
+            importance = importance.coerceIn(1, 5),
         )
         dao.upsert(entity)
         return entity.toDomain()
@@ -44,9 +68,16 @@ class MemoryRepository @Inject constructor(
     suspend fun addAll(friendId: String, contents: List<String>, source: MemorySource): List<Memory> =
         contents.map { it.trim() }.filter { it.isNotBlank() }.distinct().map { add(friendId, it, source) }
 
-    suspend fun update(id: String, content: String, enabled: Boolean) {
+    suspend fun update(id: String, content: String, enabled: Boolean, importance: Int? = null) {
         val existing = dao.findById(id) ?: return
-        dao.upsert(existing.copy(content = content.trim(), enabled = enabled, updatedAt = System.currentTimeMillis()))
+        dao.upsert(
+            existing.copy(
+                content = content.trim(),
+                enabled = enabled,
+                importance = (importance ?: existing.importance).coerceIn(1, 5),
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
     }
 
     suspend fun setEnabled(id: String, enabled: Boolean) {
@@ -68,5 +99,8 @@ class MemoryRepository @Inject constructor(
         enabled = enabled,
         createdAt = createdAt,
         updatedAt = updatedAt,
+        importance = importance,
+        lastUsedAt = lastUsedAt,
+        useCount = useCount,
     )
 }

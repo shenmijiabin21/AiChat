@@ -19,4 +19,8 @@ data class Memory(
     val enabled: Boolean = true,
     val createdAt: Long,
     val updatedAt: Long,
+    /** 重要度 1–5，越大越优先召回。 */
+    val importance: Int = 3,
+    val lastUsedAt: Long? = null,
+    val useCount: Int = 0,
 )

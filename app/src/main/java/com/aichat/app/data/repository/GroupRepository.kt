@@ -30,6 +30,7 @@ class GroupRepository @Inject constructor(
     private val groupMemberDao: GroupMemberDao,
     private val friendDao: FriendDao,
     private val messageDao: MessageDao,
+    private val tx: com.aichat.app.data.local.TransactionRunner = com.aichat.app.data.local.DirectTransactionRunner,
 ) {
     fun groupDetail(threadId: String): Flow<GroupDetail?> =
         groupMemberDao.observeByThread(threadId).map { members ->
@@ -89,11 +90,13 @@ class GroupRepository @Inject constructor(
         groupMemberDao.upsertAll(distinct.mapIndexed { index, id -> GroupMemberEntity(threadId, id, index) })
     }
 
-    /** 删除群聊及其消息与成员关系。 */
+    /** 删除群聊及其消息与成员关系（单事务回滚）。 */
     suspend fun deleteGroup(threadId: String) {
-        messageDao.deleteByThread(threadId)
-        groupMemberDao.deleteByThread(threadId)
-        threadDao.delete(threadId)
+        tx.run {
+            messageDao.deleteByThread(threadId)
+            groupMemberDao.deleteByThread(threadId)
+            threadDao.delete(threadId)
+        }
     }
 
     /** 好友被删除时，把他从所有群里移除。 */

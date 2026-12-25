@@ -10,13 +10,26 @@ enum class MessageSender {
 }
 
 enum class MessageStatus {
-    STREAMING, COMPLETE, STOPPED, ERROR;
+    /** 请求已创建、尚未收到任何内容或正在接收。 */
+    STREAMING,
+    /** 正常完成。 */
+    COMPLETE,
+    /** 用户主动停止，保留已生成的部分内容。 */
+    STOPPED,
+    /** 请求失败（网络、鉴权、限流、模型错误等）。 */
+    ERROR,
+    /** 进程/页面被终止时遗留的未完成回复，启动时标记，允许手动重试。 */
+    INTERRUPTED;
 
     companion object {
         fun fromName(value: String): MessageStatus =
             entries.firstOrNull { it.name == value } ?: ERROR
     }
 }
+
+/** 可进入后续对话上下文的消息状态：ERROR/INTERRUPTED 排除，STOPPED 默认排除（可由用户显式继续）。 */
+fun MessageStatus.isUsableForContext(includeStopped: Boolean = false): Boolean =
+    this == MessageStatus.COMPLETE || (includeStopped && this == MessageStatus.STOPPED)
 
 data class Friend(
     val id: String,
@@ -49,6 +62,8 @@ data class ChatThread(
     val summary: String? = null,
     val compressedUpToMessageId: String? = null,
     val createdAt: Long,
+    val summaryProviderId: String? = null,
+    val summaryModel: String? = null,
 )
 
 data class Message(
@@ -66,6 +81,8 @@ data class Message(
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
     val createdAt: Long,
+    val requestId: String? = null,
+    val updatedAt: Long = createdAt,
 )
 
 object ThreadType {

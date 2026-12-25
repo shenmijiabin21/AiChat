@@ -12,9 +12,10 @@ import androidx.room.TypeConverters
         MessageEntity::class,
         MemoryEntity::class,
         GroupMemberEntity::class,
+        ModelConfigEntity::class,
     ],
-    version = 5,
-    exportSchema = false,
+    version = 6,
+    exportSchema = true,
 )
 @TypeConverters(Converter::class)
 abstract class AiChatDatabase : RoomDatabase() {
@@ -24,4 +25,5 @@ abstract class AiChatDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun memoryDao(): MemoryDao
     abstract fun groupMemberDao(): GroupMemberDao
+    abstract fun modelConfigDao(): ModelConfigDao
 }

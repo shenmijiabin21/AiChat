@@ -19,15 +19,37 @@ class MeViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
     suspend fun exportJson(): String? = runCatching { backupRepository.exportJson() }.getOrNull()
 
-    fun importJson(raw: String) {
+    suspend fun exportZip(): ByteArray? = runCatching { backupRepository.exportZip(includeMedia = true) }.getOrNull()
+
+    fun importBytes(bytes: ByteArray) {
         viewModelScope.launch {
-            _message.value = when (val result = backupRepository.importJson(raw)) {
-                is BackupResult.Success -> "导入完成：好友 ${result.stats.friends}、会话 ${result.stats.threads}、消息 ${result.stats.messages}、记忆 ${result.stats.memories}、渠道 ${result.stats.providers}。渠道 API Key 需要重新填写。"
+            if (_busy.value) return@launch
+            _busy.value = true
+            _message.value = null
+            val result = runCatching { backupRepository.importBytes(bytes) }.getOrNull()
+            _busy.value = false
+            _message.value = when (result) {
+                is BackupResult.Success -> buildSuccessMessage(result)
                 is BackupResult.Failure -> result.message
+                null -> "导入失败：无法读取文件"
             }
         }
+    }
+
+    fun importJson(raw: String) = importBytes(raw.toByteArray(Charsets.UTF_8))
+
+    private fun buildSuccessMessage(result: BackupResult.Success): String {
+        val s = result.stats
+        val base = "导入完成：好友 ${s.friends}、会话 ${s.threads}、消息 ${s.messages}、记忆 ${s.memories}、渠道 ${s.providers}" +
+            (if (s.mediaFiles > 0) "、媒体 ${s.mediaFiles} 个" else "") +
+            "。渠道 API Key 需要重新填写。"
+        val warn = if (s.warnings.isEmpty()) "" else " 提示：${s.warnings.joinToString("；")}。"
+        return base + warn
     }
 
     fun setMessage(value: String?) { _message.value = value }

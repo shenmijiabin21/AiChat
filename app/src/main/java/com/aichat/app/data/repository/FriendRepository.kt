@@ -23,6 +23,8 @@ class FriendRepository @Inject constructor(
     private val memoryDao: com.aichat.app.data.local.MemoryDao,
     private val avatarStore: com.aichat.app.data.avatar.AvatarStore,
     private val groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
+    private val tx: com.aichat.app.data.local.TransactionRunner = com.aichat.app.data.local.DirectTransactionRunner,
+    private val settingsStore: com.aichat.app.data.datastore.SettingsStore? = null,
 ) {
     val friends: Flow<List<Friend>> = friendDao.observeAll().map { list -> list.map { it.toDomain() } }
 
@@ -132,16 +134,27 @@ class FriendRepository @Inject constructor(
         return thread.id
     }
 
+    /**
+     * 删除好友：私聊线程与消息、记忆、群成员关系、好友本身在同一事务内删除；
+     * 头像图片文件在事务成功后清理，且仅当没有其他好友或用户头像仍引用同一文件时才删除，
+     * 避免误删共同资源。
+     */
     suspend fun delete(id: String) {
         val friend = friendDao.findById(id) ?: return
-        threadDao.findPrivateByFriend(id)?.let { thread ->
-            messageDao.deleteByThread(thread.id)
-            threadDao.delete(thread.id)
+        val sharedAvatar = friend.avatar
+        tx.run {
+            // 同一好友若存在多条私聊线程（历史数据），一并清理，避免孤儿消息。
+            threadDao.listAll().filter { it.friendId == friend.id && it.type == "PRIVATE" }.forEach { thread ->
+                messageDao.deleteByThread(thread.id)
+                threadDao.delete(thread.id)
+            }
+            memoryDao.deleteByFriend(friend.id)
+            // 从所有群聊中移除该好友，避免群里残留已删除的成员。
+            groupMemberDao.deleteByFriend(friend.id)
+            friendDao.delete(friend.id)
         }
-        memoryDao.deleteByFriend(friend.id)
-        // 从所有群聊中移除该好友，避免群里残留已删除的成员。
-        groupMemberDao.deleteByFriend(friend.id)
-        avatarStore.delete(friend.avatar)
-        friendDao.delete(friend.id)
+        val stillReferenced = friendDao.listAll().any { it.avatar == sharedAvatar } ||
+            runCatching { settingsStore?.settingsSnapshot()?.userAvatar == sharedAvatar }.getOrDefault(false)
+        if (!stillReferenced) avatarStore.delete(sharedAvatar)
     }
 }

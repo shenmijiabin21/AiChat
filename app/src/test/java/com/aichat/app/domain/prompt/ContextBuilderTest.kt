@@ -87,9 +87,79 @@ class ContextBuilderTest {
     }
 
     @Test
-    fun `always keeps current user message even when over budget`() {
+    fun `oversized current user message is shortened and no history is kept`() {
         val result = ContextBuilder.buildPrivate(friend(), history(20), "当前问题".repeat(200), budgetTokens = 10)
-        assertEquals("当前问题".repeat(200), result.messages.last().text)
+        // 当前输入超预算时缩短而不是原样保留，历史全部裁剪。
+        assertTrue(result.shortenedUser)
+        assertTrue(result.messages.last().text.length < "当前问题".repeat(200).length)
+        assertTrue(result.messages.last().text.length > 0)
+        assertEquals(20, result.droppedCount)
         assertTrue(result.messages.size >= 2)
+    }
+
+    @Test
+    fun `history after summary cursor is sent instead of already summarized messages`() {
+        val list = history(5) // m1..m5
+        val result = ContextBuilder.buildPrivate(
+            friend = friend(),
+            history = list,
+            userMessage = "新问题",
+            summary = "早期摘要",
+            summaryCursorId = "m3",
+            budgetTokens = 10_000,
+        )
+        val texts = result.messages.map { it.text }
+        assertFalse(texts.any { it.contains("第1条") || it.contains("第2条") || it.contains("第3条") })
+        assertTrue(texts.any { it.contains("第4条") })
+        assertTrue(texts.any { it.contains("第5条") })
+        assertTrue(texts.first().contains("早期摘要"))
+    }
+
+    @Test
+    fun `stopped replies are excluded from context by default`() {
+        val list = history(2) + MessageEntity(
+            id = "s1", threadId = "t1", senderType = "FRIEND", senderFriendId = "f1",
+            content = "被停止的半截", status = "STOPPED", createdAt = 50,
+        )
+        val excluded = ContextBuilder.buildPrivate(friend(), list, "q", budgetTokens = 10_000)
+        assertFalse(excluded.messages.any { it.text == "被停止的半截" })
+        val included = ContextBuilder.buildPrivate(friend(), list, "q", budgetTokens = 10_000, includeStopped = true)
+        assertTrue(included.messages.any { it.text == "被停止的半截" })
+    }
+
+    @Test
+    fun `interrupted messages are excluded from context`() {
+        val list = history(2) + MessageEntity(
+            id = "i1", threadId = "t1", senderType = "FRIEND", senderFriendId = "f1",
+            content = "中断内容", status = "INTERRUPTED", createdAt = 50,
+        )
+        val result = ContextBuilder.buildPrivate(friend(), list, "q", budgetTokens = 10_000)
+        assertFalse(result.messages.any { it.text == "中断内容" })
+    }
+
+    @Test
+    fun `first history message over budget is not kept unconditionally`() {
+        val huge = listOf(
+            MessageEntity(
+                id = "huge", threadId = "t1", senderType = "FRIEND", senderFriendId = "f1",
+                content = "超长历史".repeat(500), status = "COMPLETE", createdAt = 1,
+            ),
+            MessageEntity(
+                id = "small", threadId = "t1", senderType = "USER", senderFriendId = null,
+                content = "短消息", status = "COMPLETE", createdAt = 2,
+            ),
+        )
+        val result = ContextBuilder.buildPrivate(friend(), huge, "q", budgetTokens = 500)
+        val texts = result.messages.map { it.text }
+        assertFalse(texts.any { it.contains("超长历史") })
+        assertTrue(texts.any { it == "短消息" })
+    }
+
+    @Test
+    fun `truncateText respects token budget`() {
+        val text = "中文内容".repeat(100)
+        val truncated = ContextBuilder.truncateText(text, 50)
+        assertTrue(TokenEstimator.estimate(truncated) <= 60)
+        assertTrue(truncated.endsWith("…[内容过长已截断]"))
     }
 }

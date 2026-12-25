@@ -22,4 +22,7 @@ data class ThreadEntity(
     /** 摘要已覆盖到的最后一条消息 id；null 表示尚未压缩过。 */
     val compressedUpToMessageId: String? = null,
     val createdAt: Long,
+    /** 群聊专用摘要模型（渠道 id + 模型名）；为空时退回群成员/好友的模型。 */
+    val summaryProviderId: String? = null,
+    val summaryModel: String? = null,
 )

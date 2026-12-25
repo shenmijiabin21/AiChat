@@ -28,6 +28,98 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE id = :id")
     suspend fun findById(id: String): MessageEntity?
 
+    @Query("SELECT COUNT(*) FROM messages WHERE id = :id AND threadId = :threadId")
+    suspend fun existsInThread(id: String, threadId: String): Int
+
+    /** 消息是否位于压缩游标覆盖范围内（含游标本身）；游标不存在时返回 0。 */
+    @Query(
+        "SELECT CASE WHEN " +
+            "(SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId) IS NULL THEN 0 " +
+            "WHEN (SELECT rowid FROM messages WHERE id = :messageId) IS NULL THEN 0 " +
+            "WHEN (SELECT rowid FROM messages WHERE id = :messageId) <= " +
+            "(SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId) THEN 1 ELSE 0 END"
+    )
+    suspend fun isInCompressedRange(threadId: String, messageId: String, cursorId: String?): Int
+
+    /** 有序 LIMIT 1 查询最后一条消息，用于重建会话预览，避免全量读取。 */
+    @Query(
+        "SELECT * FROM messages WHERE threadId = :threadId " +
+            "ORDER BY createdAt DESC, rowid DESC LIMIT 1"
+    )
+    suspend fun lastByThread(threadId: String): MessageEntity?
+
+    @Query(
+        "SELECT * FROM messages WHERE threadId = :threadId AND status <> 'STREAMING' " +
+            "ORDER BY createdAt DESC, rowid DESC LIMIT 1"
+    )
+    suspend fun lastSettledByThread(threadId: String): MessageEntity?
+
+    /** 压缩游标之后的消息（不含游标本身），按时间升序；不存在游标时返回该线程全部消息。 */
+    @Query(
+        "SELECT * FROM messages WHERE threadId = :threadId AND (" +
+            "(SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId) IS NULL " +
+            "OR rowid > (SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId)" +
+            ") ORDER BY createdAt ASC, rowid ASC"
+    )
+    suspend fun listAfterCursor(threadId: String, cursorId: String?): List<MessageEntity>
+
+    /** 游标之后、且排除最近 [keepRecent] 条后的较早有效消息；用于增量摘要，避免全表扫描。 */
+    @Query(
+        "SELECT * FROM messages WHERE threadId = :threadId AND status = 'COMPLETE' AND (" +
+            "(SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId) IS NULL " +
+            "OR rowid > (SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId)" +
+            ") ORDER BY createdAt ASC, rowid ASC"
+    )
+    suspend fun listUncompressedComplete(threadId: String, cursorId: String?): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE threadId = :threadId AND status = 'COMPLETE' ORDER BY createdAt ASC, rowid ASC")
+    suspend fun listCompleteByThread(threadId: String): List<MessageEntity>
+
+    /** 游标之后有效消息的 Token 粗略和（按字符长度近似），用于增量摘要阈值判断。 */
+    @Query(
+        "SELECT COALESCE(SUM(LENGTH(content)), 0) FROM messages WHERE threadId = :threadId AND status = 'COMPLETE' AND (" +
+            "(SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId) IS NULL " +
+            "OR rowid > (SELECT rowid FROM messages WHERE id = :cursorId AND threadId = :threadId)" +
+            ")"
+    )
+    suspend fun uncompressedCharCount(threadId: String, cursorId: String?): Int
+
+    /**
+     * 终态写入：只有当前仍为 STREAMING 且 requestId 匹配时才更新，保证每次请求「只成功进入一次终态」；
+     * 返回受影响行数（0 表示已被收尾或 requestId 不匹配，调用方不应重复处理）。
+     */
+    @Query(
+        "UPDATE messages SET content = :content, reasoningContent = :reasoning, status = :status, " +
+            "errorMessage = :errorMessage, promptTokens = :promptTokens, completionTokens = :completionTokens, " +
+            "updatedAt = :updatedAt WHERE id = :id AND status = 'STREAMING' AND " +
+            "(:requestId IS NULL OR requestId = :requestId)"
+    )
+    suspend fun settleIfStreaming(
+        id: String,
+        requestId: String?,
+        content: String,
+        reasoning: String?,
+        status: String,
+        errorMessage: String?,
+        promptTokens: Int?,
+        completionTokens: Int?,
+        updatedAt: Long,
+    ): Int
+
+    /** 进程启动恢复：把遗留的 STREAMING 回复标记为 INTERRUPTED，避免永久转圈。 */
+    @Query(
+        "UPDATE messages SET status = 'INTERRUPTED', updatedAt = :now, " +
+            "errorMessage = COALESCE(errorMessage, '应用已退出，生成被中断') WHERE status = 'STREAMING'"
+    )
+    suspend fun markStreamingInterrupted(now: Long): Int
+
+    /** 流式检查点：只更新进行中回复的内容与时间，不改终态；进程被杀后恢复时可保留已生成内容。 */
+    @Query("UPDATE messages SET content = :content, reasoningContent = :reasoning, updatedAt = :updatedAt WHERE id = :id AND status = 'STREAMING'")
+    suspend fun updateStreamingCheckpoint(id: String, content: String, reasoning: String?, updatedAt: Long): Int
+
+    @Query("SELECT * FROM messages WHERE threadId = :threadId AND status = 'STREAMING'")
+    suspend fun listStreaming(threadId: String): List<MessageEntity>
+
     @Upsert
     suspend fun upsert(entity: MessageEntity)
 

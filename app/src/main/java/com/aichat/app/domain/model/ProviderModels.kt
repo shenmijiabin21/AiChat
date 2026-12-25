@@ -13,6 +13,8 @@ data class ProviderConfig(
     val modelIds: List<String> = emptyList(),
     val defaultModel: String? = null,
     val isEnabled: Boolean = true,
+    /** 是否显式允许该渠道使用明文 HTTP（仅放行其 Base URL 主机）。 */
+    val allowCleartext: Boolean = false,
 )
 
 sealed interface ProviderTestResult {

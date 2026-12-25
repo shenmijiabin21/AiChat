@@ -1,346 +1,262 @@
-# AiChat 设计文档
+# AiChat 设计与迭代开发文档
 
-> 一款本地优先的 AI 角色聊天 Android App，以 QQ 式「AI 好友 + 私聊」为核心体验。
+> 一款仅供本人长期使用的原生 Android AI 好友聊天 App。以即时通讯式好友与会话为核心，采用原创玻璃拟态 UI，用户自行配置模型渠道（BYOK），不自建后端。
 
-| 项 | 值 |
+| 项目 | 内容 |
 |---|---|
-| 文档版本 | v0.2 |
-| 日期 | 2026-12-24 |
-| 客户端 | 原生 Android / Kotlin / Jetpack Compose |
-| 后端 | 无，纯本地，BYOK（用户自带 API Key） |
+| 文档版本 | v0.4（P0 实现进度更新） |
+| 更新日期 | 2026-12-25 |
+| 工程位置 | `D:\project\AiChat` |
+| 产品定位 | 个人自用，不运营、不上架应用商店 |
+| 客户端 | Android 原生 / Kotlin / Jetpack Compose |
+| 审查基线 | Git main，HEAD `cbcfbf5`，含工作区未提交源码 |
+| 当前应用版本 | `0.2.0`（versionCode=2；P0-01～P0-05 已实现，待真机验收） |
 
----
+> v0.2.0 实现记录（2026-12-25）：P0-01 应用级 `ChatGenerationManager`、消息 `requestId`/终态单次写入、`STREAMING` 检查点、进程恢复 `INTERRUPTED`；P0-02 预览/未读统一事务与 `PreviewPolicy`；P0-03 动态预算、游标后历史、增量摘要与群聊专用摘要模型、记忆召回、删除三项选择；P0-04 Room v6 迁移与 schema 导出、事务化导入、ZIP 媒体备份/恢复、备份校验；P0-05 主机级明文策略、`ModelConfig` 能力表与渠道配置 UI、MockWebServer 边界用例。单元测试 128 项通过。
 
-## 1. 产品定位
+## 1. 产品定位与不可变约束
 
-用户配置自己的大模型渠道，创建或挑选「AI 好友」，每个好友拥有独立人格设定，并与好友私聊。App 不自建后端，聊天数据只保存在本机。
+### 1.1 核心目标
 
-**已确认的决策**
+1. 像使用即时通讯软件一样与多个 AI 好友私聊及群聊；每个好友拥有独立头像、身份、人设、模型绑定、记忆和可选外观、声音。
+2. 多模型接入：优先标准 OpenAI Chat Completions 兼容协议及 Anthropic Messages 协议，其余渠道按实际兼容能力适配，不承诺所有非标准网关均完全兼容。
+3. 无账号、无自建后端、无云同步，聊天记录、配置及好友数据本地持久化。调用远程模型时，所需聊天内容、记忆和附件仍会发送至对应模型服务商；不能将 BYOK 等同于完全离线或服务商不留存数据。
+4. 玻璃拟态为视觉特色，保留浅色水晶玻璃及深色液态玻璃；清晰、流畅、低耗电优先于装饰效果。
 
-| # | 决策 |
-|---|---|
-| 1 | 模型接入：所有 OpenAI 兼容渠道 + Anthropic 原生 |
-| 2 | 不需要账号登录与云同步 |
-| 3 | 不接入 SillyTavern 角色卡 |
-| 4 | 不上架应用商店 |
-| 5 | 多模态（语音、图片）进入 v1 |
-| 6 | 群聊延后，在 V1.0 版本实现 |
+### 1.2 自用项目明确不做
 
-**设计原则**
+- 不上架应用商店、不做付费、广告、增长、公共社区、角色商城、用户注册、运营平台、商业化埋点等；不自建云服务。
+- 暂不引入 SillyTavern 角色卡；保留本项目独立角色配置格式。不为了功能数量增加常驻服务、复杂多模块架构、向量数据库。
+- 优先本人实际使用的手机（小米 15）进行真机验收；保留现有 minSdk 26，不为个人项目过早进行广泛 ROM 适配或随意调整 SDK。
+- 默认不启用自动发送消息、联网工具调用、远程内容加载。新增云端请求均应有清晰配置、预算和取消机制。
 
-- Provider 可插拔：新增模型渠道只需实现统一接口。
-- 好友即配置：好友 = 身份 + 人格（System Prompt / 开场白 / 参数）+ 模型绑定。
-- 本地离线：渠道配置、好友、会话、消息全部存储在本机。
+## 2. 当前工程审查（2026-12-25）
 
----
+### 2.1 核查基线及限制
 
-## 2. 版本规划
+- Git 最新提交 `cbcfbf5` 修复网关 SSE 显式 null 与主线程网络请求问题；此前已完成群聊、玻璃拟态改版、启动动画、页面切换动画等。
+- 审查时有 16 个已跟踪文件修改及 7 个未跟踪文件，主要为外观页、背景文件管理、个人头像、消息历史页、聊天 UI 和主题调整。这些是当前开发中的成果，不应回退或覆盖。
+- 已存在调试包 `app/build/outputs/apk/debug/app-debug.apk`（约 22.31 MB，2026-12-25 11:38:20）；较早的 `app/build/outputs/apk/release/AiChat-0.1.0-gateway.apk`（约 14.90 MB，2026-12-24 19:25:41）不能视为包含当前全部改动。
+- 现有 `app/build/test-results/testDebugUnitTest` 共 16 个测试套件、81 项测试，报告 0 失败、0 错误、0 跳过（2026-12-25 11:38:21）。覆盖协议、SSE、明文控制、头像/背景引用、备份、Markdown、上下文/摘要及群聊编排。
+- 本次仅读取实际源码、Git 状态、已有 APK 和测试报告，没有重新执行 Gradle、安装 APK、调用模型网关或进行真机测试；“已实现”指已存在相关实现，非运行边界全部验收。
 
-### v0.1（MVP，第一版）——单聊
+### 2.2 功能完成度
 
-- **渠道管理**：OpenAI 兼容渠道 + Anthropic；Base URL、API Key（加密存储）、拉取/手填模型列表、测试连接。
-- **AI 好友**：头像、昵称、个性签名、System Prompt、开场白、温度等参数、绑定渠道与模型；内置预设好友（通用助手、翻译、编程导师、英语陪练）。
-- **私聊**：每个好友一个持久单聊；流式输出、停止生成、重新生成、编辑重发、复制、Markdown/代码块渲染。
-- **消息列表**：按最近消息排序、置顶、免打扰、未读红点、左滑删除（清空记录）。
-- **个人 & 设置**：个人昵称/头像；主题、字号；数据导入导出。
-- **AI 好友专属能力（v0.1 只做不依赖多模态的部分）**：好友主动打招呼（可选）。
-
-**明确不做（v0.1）**
-
-- 群聊、@ 选择器、多好友轮流发言
-- 语音输入、语音回复、图片消息
-- 角色卡导入、账号同步、社交动态
-
-### V1.0——群聊 + 多模态
-
-- 群聊：群会话与成员管理、@ 回复、无 @ 时成员轮流发言、限流与失败隔离。
-- 语音输入（系统 SpeechRecognizer）与语音回复（系统 TextToSpeech，支持按好友区分音色/语速）。
-- 图片消息 + 视觉模型接入（OpenAI image_url / Anthropic image block，能力不支持时提示降级）。
-- 多模态相关：拍照、相册选择、图片气泡查看、图片压缩上传。
-
-### V2.0——探索
-
-- 角色长期记忆（要点抽取 + 本地检索召回）。
-- 每日回顾 / 主动关心式推送。
-- 工具调用（可选联网搜索）。
-- 更多渠道原生适配（如 Gemini 原生）。
-
----
-
-## 3. 技术选型
-
-| 领域 | 选型 |
-|---|---|
-| 语言 | Kotlin 2.x |
-| UI | Jetpack Compose + Material 3 |
-| 导航 | Navigation Compose，单 Activity |
-| 架构 | MVVM + 单向数据流（StateFlow） |
-| DI | Hilt |
-| 数据库 | Room（Friend / Thread / Message / Provider 等） |
-| 偏好 | DataStore |
-| 网络 | OkHttp + kotlinx.serialization，手写 SSE 解析 |
-| Markdown | compose-markdown（或 Markwon），代码块高亮与复制 |
-| 图片 | Coil 3 |
-| 密钥 | Android Keystore + AES-GCM |
-| 异步 | Coroutines + Flow |
-| SDK | minSdk 26（Android 8.0），compileSdk 36 |
-
----
-
-## 4. 分层架构
-
-```
-app/
-├─ data/
-│  ├─ local/        Room Entity、DAO、Converters、Database
-│  ├─ datastore/    设置；API Key 的安全存储
-│  ├─ remote/       LlmClient 接口、OpenAiCompatClient、AnthropicClient、SseParser
-│  └─ repository/   FriendRepository、ThreadRepository、MessageRepository、ProviderRepository
-├─ domain/
-│  ├─ model/        Friend、Thread、Message、ProviderConfig、ChatRequest、StreamEvent、PromptContext
-│  └─ usecase/      BuildContext、SendMessage、GenerateTitle、SummarizeThread、GreetFromFriend
-├─ ui/
-│  ├─ messages/     消息列表（会话入口）
-│  ├─ friends/      通讯录 + 好友资料/编辑
-│  ├─ chat/         私聊页（V1.0 扩展为群聊）
-│  ├─ me/           我（渠道管理、设置、导入导出）
-│  ├─ group/        群聊编排与设置（V1.0）
-│  └─ theme/
-└─ di/
-```
-
-MVP 单模块起步；规模变大后拆 `:core:network`、`:core:database`。
-
----
-
-## 5. 模型接入抽象
-
-```kotlin
-interface LlmClient {
-    fun stream(request: ChatRequest): Flow<StreamEvent>
-}
-
-sealed interface StreamEvent {
-    data class ContentDelta(val text: String) : StreamEvent
-    data class ReasoningDelta(val text: String) : StreamEvent  // 如 DeepSeek R1 / 思考过程
-    data class Usage(val promptTokens: Int, val completionTokens: Int) : StreamEvent
-    data class Done(val finishReason: String?) : StreamEvent
-    data class Failed(val code: Int?, val message: String) : StreamEvent
-}
-```
-
-- **OpenAiCompatClient**：`POST {baseUrl}/chat/completions`，`stream: true`，Bearer 鉴权；解析 `data:` 行与 `[DONE]`；`content` / `reasoning_content` 增量。覆盖 OpenAI、DeepSeek、通义、Kimi、智谱、OpenRouter、Ollama 等。
-- **AnthropicClient**：`POST /v1/messages`，`x-api-key` + `anthropic-version`，`system` 为独立字段，解析 `content_block_delta` / `message_delta` 等事件。
-- **Gemini**：走 OpenAI 兼容端点（`generativelanguage.googleapis.com/v1beta/openai/`），不单独实现原生客户端。
-- 参数差异由各渠道裁剪：不支持的参数（penalty、reasoning、max_tokens 字段名等）忽略。
-
-**多模态消息内容块（V1.0）**：请求内容抽象为 `ContentPart`（Text / Image），由各 client 转换为对应协议格式。
-
----
-
-## 6. 数据模型
-
-### Friend（AI 好友 = 角色）
-
-```kotlin
-@Entity
-data class Friend(
-    @PrimaryKey val id: String,
-    val name: String,
-    val avatar: String,          // emoji / 色块 / 本地图片
-    val signature: String,       // 个性签名
-    val status: String = "online", // 在线状态，v0.1 固定为在线（装饰性）
-    val systemPrompt: String,
-    val greeting: String,        // 开场白
-    val paramsJson: String,      // temperature / topP / maxTokens 等
-    val providerId: String?,     // 绑定的渠道
-    val model: String?,          // 绑定的模型
-    val isBuiltin: Boolean = false,
-    val createdAt: Long,
-    val updatedAt: Long
-)
-```
-
-### Thread（会话；v0.1 仅 PRIVATE）
-
-```kotlin
-@Entity
-data class Thread(
-    @PrimaryKey val id: String,
-    val type: String,            // PRIVATE（v0.1 仅此），V1.0 增加 GROUP
-    val friendId: String?,       // 私聊线程的好友
-    val title: String?,          // 群聊标题（V1.0 使用）
-    val lastMessagePreview: String?,
-    val lastMessageAt: Long,
-    val pinned: Boolean = false,
-    val muted: Boolean = false,
-    val unreadCount: Int = 0,    // 由消息写入/已读时维护，不每次重算
-    val summary: String?,        // 早期对话摘要（上下文过长时生成）
-    val createdAt: Long
-)
-```
-
-- 私聊：创建好友时自动生成唯一 Thread（`type=PRIVATE`，`friendId=friend.id`）。
-- 群聊（V1.0）：`type=GROUP`，成员通过 `ThreadMember(threadId, friendId, sortOrder)` 关联；群聊有 `title`。
-
-### Message
-
-```kotlin
-@Entity
-data class Message(
-    @PrimaryKey val id: String,
-    val threadId: String,
-    val senderType: String,      // USER / FRIEND / SYSTEM
-    val senderFriendId: String?, // FRIEND 时指向好友；USER 时为 null（V1.0 群聊区分发言人）
-    val contentType: String = "TEXT", // TEXT（V1.0 增加 IMAGE / MIXED）
-    val content: String,
-    val attachmentsJson: String?, // V1.0 图片等附件
-    val reasoningContent: String?,
-    val status: String,          // STREAMING / COMPLETE / STOPPED / ERROR
-    val model: String?,
-    val errorMessage: String?,
-    val promptTokens: Int?,
-    val completionTokens: Int?,
-    val createdAt: Long
-)
-```
-
-### ProviderConfig
-
-```kotlin
-@Entity
-data class ProviderConfig(
-    @PrimaryKey val id: String,
-    val type: String,            // OPENAI_COMPAT / ANTHROPIC
-    val name: String,
-    val baseUrl: String,
-    val modelIdsJson: String,    // 已拉取或手填的模型列表
-    val defaultModel: String?,
-    val isEnabled: Boolean = true
-)
-```
-
-**API Key 不进数据库**：Keystore 生成 AES-GCM 密钥加密后存入 DataStore，数据库只保存引用 key（如 `provider_api_key_<id>`）。
-
----
-
-## 7. Prompt 组装
-
-```
-[system]   全局用户设定（昵称、人称、输出语言）+ 好友 System Prompt
-[few-shot] 示例对话（如有）
-[history]  裁剪后的历史消息（含 summary 压缩段）
-[user]     当前用户输入
-```
-
-- 开场白 `greeting` 作为会话的第一条 FRIEND 消息写入，用户可见；构建上下文时按需带入。
-- 好友回复中可替换变量：`{{char}}` → 好友昵称，`{{user}}` → 用户昵称。
-
----
-
-## 8. 上下文裁剪与摘要
-
-- **Token 估算**：v0.1 用启发式（英文约 4 字符 ≈ 1 token，中文约 1 字 ≈ 1 token），为输出预留 `maxTokens`；V1.0 视情况接入精确计数。
-- **裁剪**：始终保留 system；history 超出上限（字符数 / 轮数）时从最旧的消息裁剪。
-- **摘要**：对话很长时，将早期消息交给模型压缩成摘要存入 `Thread.summary`，后续请求用摘要代替原文。
-- **说明**：私聊是持久单会话，消息无限增长，因此裁剪与摘要是 v0.1 必需能力，不能推迟。
-
----
-
-## 9. 流式聊天流程
-
-1. 校验好友绑定的渠道与模型；写入 USER 消息，写入 STREAMING 状态的 FRIEND 消息。
-2. 组装上下文，调用 `LlmClient.stream()`。
-3. 增量以 30–50ms 节流批量更新 UI；数据库在结束或长间隔时落盘。
-4. `Done` → 标记 COMPLETE，记录 token 用量；若为首条用户消息，生成会话标题（截取前 20 字或小模型生成）。
-5. 用户停止 → 取消 Job，保留已生成内容，状态 STOPPED。
-6. 失败（401 / 429 / 超时 / 网络）→ 状态 ERROR，保留已生成内容，展示原因并提供重试。
-7. 生成 Job 由 ViewModel 持有；退到后台在进程内继续，进程被回收则该条消息保持未完成状态、可重试。
-
----
-
-## 10. 页面结构（QQ 式三标签）
-
-底部导航：**消息** / **通讯录** / **我**
-
-- **消息**：会话列表。头像、昵称、最后消息摘要、时间、未读红点、置顶/免打扰标识；左滑可删除（清空聊天记录）。
-- **通讯录**：AI 好友列表（头像、昵称、个性签名）；顶部「添加 AI 好友」入口：选内置预设或自定义创建。点击好友进入资料页（查看/编辑设定）。
-- **私聊页**：顶栏显示好友名与当前模型标签（点击可切换模型）；消息气泡渲染 Markdown/代码块（复制）；长按消息：复制、编辑（仅用户消息）、删除、重新生成、朗读；底部多行输入框 + 发送/停止按钮；空状态显示开场白。
-- **我**：个人昵称/头像；模型渠道管理（新增/编辑/测试连接/模型列表）；设置（主题、字号）；数据导入导出。
-
----
-
-## 11. 群聊设计（V1.0）
-
-**入口**：通讯录或消息页新建群聊，选择两个及以上 AI 好友并设群名。
-
-**发言规则**
-
-- **@ 谁谁回复**：输入框提供 @ 选择器；被 @ 的好友按顺序回复。
-- **不 @ 时**：按成员顺序轮流发言，每人每轮最多一条，用户发新消息后开启新一轮。
-- 仅响应用户消息，好友之间不自动接话，避免无限对话。
-
-**上下文组装（为好友 A 生成回复）**
-
-- system = A 的人设 + 「你在群聊中，其他成员和用户的消息会以 `[昵称] 内容` 的格式出现」
-- 历史中 A 自己的消息为 assistant 角色；其余消息（用户和其他好友）为 user，并带昵称前缀。
-- Anthropic 要求 user/assistant 严格交替：连续的多条他人消息合并为一条 user 消息。
-
-**防失控与失败隔离**
-
-- 每轮回复人数上限可配置，默认全员各一次。
-- 按顺序流式生成，后发言者能看到前面好友刚说的话。
-- 群聊里每个好友可使用各自绑定的模型；单个好友出错只标记该条消息并支持重试，不打断整轮。
-- 气泡带对应好友头像与昵称；群设置可查看本轮消耗（赚取 tokens 与模型标签）。
-
-**实现要点**
-
-- 抽出独立的 `GroupReplyOrchestrator` 负责轮次编排、角色交替合并、取消整轮，并配套单元测试。
-- 群聊每轮调用 N 次模型，成本显著高于私聊，界面应有清晰提示。
-
----
-
-## 12. 多模态设计（V1.0）
-
-- **语音输入**：长按「按住说话」调用系统 `SpeechRecognizer` 转文字后发送；识别失败回退键盘输入。
-- **语音回复**：系统 `TextToSpeech` 朗读 AI 回复；可按好友设置音色/语速，长按消息「朗读」。
-- **图片消息**：相册选择或拍照，压缩后发送；气泡显示缩略图，点击查看大图。
-- **模型能力**：发给模型时转换为 OpenAI 的 `image_url` 内容块或 Anthropic 的 image block；当前模型不支持视觉时提示降级（仅发文字或提示切换模型）。
-
----
-
-## 13. 安全与隐私
-
-- API Key：Keystore 生成 AES-GCM 密钥，密文存 DataStore/数据库，不写日志，不明文导出。
-- 默认只允许 HTTPS；本地 Ollama 等 `http://` 地址通过白名单开关放行。
-- 无自建后端，聊天记录仅存本机；可提供聊天页防截屏开关。
-- 导出备份默认排除 API Key。
-
----
-
-## 14. 测试与里程碑
-
-**测试**
-- 单元测试：SSE 解析、上下文裁剪、Prompt 组装、参数裁剪、GroupReplyOrchestrator（V1.0）。
-- MockWebServer 模拟各渠道流式响应。
-- Compose UI 测试：发送、停止、重试路径。
-
-**里程碑**
-
-| 阶段 | 内容 | 对应版本 |
+| 模块 | 状态 | 实际完成情况 / 尚待完善 |
 |---|---|---|
-| M1 | 工程骨架、主题、三标签导航；渠道 CRUD、API Key 加密、OpenAI 兼容流式客户端 | v0.1 |
-| M2 | AI 好友 CRUD 与内置预设、私聊页流式输出、消息列表（置顶/免打扰/未读） | v0.1 |
-| M3 | Anthropic 客户端、停止/重新生成/编辑、Markdown 渲染、上下文裁剪与摘要、标题生成 | v0.1 |
-| M4 | 设置、数据导入导出、打磨与发布 | v0.1 |
-| M5 | 群聊：群会话、@、轮流发言、GroupReplyOrchestrator、失败隔离 | V1.0 |
-| M6 | 语音输入/回复、图片消息与视觉模型接入 | V1.0 |
+| 工程、DI、导航和主题 | 已实现 | Compose/Material3、Hilt、Navigation、三标签、启动/切换动画 |
+| 模型渠道 | 已实现 | OpenAI 兼容、Anthropic、配置 Key/URL、模型列表、默认模型和测试连接；缺模型能力管理与更精确适配 |
+| API Key 安全 | 基础已实现 | Keystore + DataStore，默认不导出 Key；需主机级明文策略 |
+| AI 好友 | 已实现 | 内置好友、头像、人设、开场白、自定义参数、模型绑定与编辑；缺角色克隆与话题 |
+| 私聊 | 基础已实现 | 流式、停止、重新生成、编辑、错误状态与推理内容；任务生命周期、版本保留待修 |
+| Markdown | 已实现 | 自定义 Markdown 解析与代码块，存在单元测试；需真实长内容验证 |
+| 消息列表 | 基础已实现 | 置顶、免打扰、清理记录；最新回复预览和未读一致性待修 |
+| 长期记忆 | 基础已实现 | Room memories、增/改/启停/删、清理私聊时提炼、注入上下文；缺预算召回、去重、提炼控制 |
+| 上下文与摘要 | 基础已实现 | 估算预算、自动和手动摘要、压缩游标；需消除重复历史、处理编辑/删除、按模型动态预算 |
+| 群聊 | 基础已实现 | 群成员、@、顺序回复、失败隔离、默认每轮最多 8 人，存在单测；群摘要和细粒度重试待完善 |
+| 玻璃拟态 | 已实现并迭代中 | 全局透明度/模糊、浅暗主题、选择聊天背景、个人头像、关于页；待真机验证性能与可读性 |
+| 聊天历史 | 部分实现 | `HistoryScreen` 搜索会话标题/最后消息预览，不是历史消息全文搜索 |
+| 导入导出 | 基础已实现 | JSON 合并导入、排除 Key、含群成员及记忆；未有完整资源备份和事务恢复 |
+| 多模态 | 仅协议基础 | `ContentPart.Image` 及两类协议编码；未发现聊天图片选择/附件持久化及语音 STT/TTS 链路 |
+| 主动问候 | 部分基础 | 有好友开场白；未发现完整定时触发和调用预算机制 |
+| 独立话题、消息版本 | 未实现 | 目前好友主私聊；编辑/重新生成会删除其后的消息 |
+| 全文搜索、收藏、引用、草稿 | 未实现 | 区分当前会话搜索和设置页 Draft，后者不是聊天草稿 |
+| 私人 APK 更新 | 待标准化 | 已有 APK；需固定私人签名、递增版本码、可升级验证 |
 
----
+## 3. 技术基线（不重构已有工程）
 
-## 15. 后续考虑 / 风险
+| 领域 | 选型 / 现状 |
+|---|---|
+| 构建 | AGP 9.0.1、Gradle 9.2.1、Kotlin 2.2.10、JDK 17，按 `BUILD-NOTES.md` 和版本目录 |
+| SDK | compileSdk 36.1、targetSdk 36、minSdk 26 |
+| UI | Jetpack Compose + Material 3、自定义 Glass/Theme、单 Activity、Navigation Compose |
+| 架构 | MVVM、StateFlow、Coroutines、Hilt；保持单 app 模块，按需抽取职责 |
+| 本地 | Room v5（已有 1→2→3→4→5 迁移）、DataStore、Keystore、应用私有媒体文件 |
+| 网络 | OkHttp、kotlinx.serialization、SseParser、LlmGateway、ProviderRuntime |
 
-- 私聊持久单会话导致上下文无限增长：裁剪与摘要是必需能力。
-- 语音识别依赖系统服务，各厂商 ROM 表现不一致，必须准备降级路径。
-- 群聊编排复杂度高（角色交替、连续同角色消息合并、整轮取消），需单独模块与测试。
-- 主动打招呼（打开 App 或定时让好友先发一条）可作为提升陪伴感的轻量特性，视节奏安排。
+优先复用 `domain/chat/ReplyFinalizer`、`domain/group/GroupReplyOrchestrator`、`domain/prompt/ContextBuilder`/`SummaryPlanner`、`data/repository/MaintenanceRepository`、已有的好友、会话、背景与记忆模块。不要推翻已经正常工作的 UI 或整体重写网络层。
+
+## 4. P0 优先修复：稳定性及数据正确性（建议内部 v0.2.0）
+
+以下任务应先于新增功能，每组变更独立验证并提交。不把原有未完成的 UI 修改和新功能混为一次大改。
+
+### P0-01 统一流式任务、取消、并发和恢复
+
+**实际发现**：`ui/chat/ChatViewModel.kt` 的 `streamOne` 在 `withContext(NonCancellable)` 内读取 `currentCoroutineContext()[Job]` 判断父任务取消，此时 Job 已不是原始可取消任务，停止状态可能误判。`send()` 在异步写库/解析渠道后才进入生成状态，快速点击存在竞争。底层使用阻塞 `Call.execute()`，还需验证取消是否明确终止网络 Call，而不是等待读超时。
+
+- 在进入 NonCancellable 前捕获取消标志，或在捕获 CancellationException 时记录取消状态，并由统一收尾落库。
+- 明确 `STREAMING`、`COMPLETE`、`STOPPED`、`ERROR`/`INTERRUPTED` 状态；可选 `QUEUED`。每次 requestId 只允许成功进入一次终态。
+- 以 threadId/requestId 为键建立轻量 `ChatGenerationManager`，使用应用进程级 SupervisorJob，UI 观察任务；同一会话最多一个有效生成，其他好友可独立聊天。不默认引入常驻服务/前台服务。
+- 发送/编辑/重试一进入请求流程即原子占用发送资格。返回页面不应主动取消已提交请求，用户停止时应取消 OkHttp Call、保存部分文本。进程死亡后，启动时将遗留 STREAMING 标记中断，允许手动重试。
+- 保持约 50ms UI 刷新节流；增加合理间隔的流式持久化检查点，不逐 Token 写库。
+- 回复完成后标题/摘要维护与主请求解耦；维护任务不应被下一轮聊天错误取消，按会话限制并发，避免一个好友的维护阻塞所有好友。
+
+**验收**：首包前/生成中停止、断网、超时、401/429、快速双击、切换好友、退出再进入、杀进程后启动，都不出现永久 STREAMING 或重复提交；已生成内容保留，补充请求生命周期及终态集成测试。
+
+### P0-02 消息、预览及未读一致性
+
+**实际发现**：`data/repository/ChatRepository.kt` 的 appendUserMessage 会更新 thread 预览，markComplete/markStopped/markError 仅更新 Message，未同步最后消息与时间，因此列表可能仍显示用户文本而非 AI 最新回答。`ensureThreadForEntry` 找不到对象时仍返回原始 id，也需防止会话无效时写入孤儿消息。
+
+- 完成/停止/失败时，消息终态及有效最后消息预览、lastMessageAt 在统一数据库事务中更新；空错误占位不覆盖有效预览。
+- 当前会话前台可见则已读；其他会话收到有效 AI 回复增加未读，置顶及免打扰只影响显示/通知规则，不改变一致性。
+- 编辑、删除、清空、导入、恢复、群聊统一重建预览，使用有序 LIMIT 1 查询而不是全量读取。
+- thread/friend 不存在明确报错退出；默认私聊创建事务化，防止并发重复创建及孤儿引用。
+
+**验收**：私聊及群聊的最新回复、停止/失败占位、删除末条、后台回来时，列表排序、预览和未读准确。
+
+### P0-03 上下文、摘要、记忆预算
+
+**实际发现**：`ContextBuilder.DEFAULT_BUDGET_TOKENS=6000`，未按模型窗口及输出预留调整；ChatViewModel 读取近期原始历史和 summary 时未按摘要游标排除重叠历史；SummaryPlanner 在游标丢失时可能从头重新处理；MaintenanceRepository 回复后全量读取历史计算预算，长聊天开销增加；MemoryRepository 将所有启用记忆注入。群聊摘要逻辑依赖 `chatRepository.friend(threadId)`，群聊无单一好友，相关维护路径不完整。
+
+- 动态请求预算 = 模型上下文窗口 - 输出预留 - 安全余量。无可信上限时使用保守可配置值。统计 system、当前输入、记忆、摘要、近期历史；超长提示缩短，不无条件保留超预算第一条历史。
+- 摘要包含明确覆盖边界/版本；只发送游标之后的原始有效历史。旧消息编辑、删除或游标失效时，作废受影响摘要并重建，避免陈旧事实继续进入上下文。
+- 不删除原始聊天以换取压缩。自动摘要由增量历史触发，避免每次回复全表扫描。群聊允许配置专用摘要模型；失败不影响主聊天。
+- ERROR/INTERRUPTED 不进入后续上下文；STOPPED 的不完整回复默认排除，可由用户明确选择继续。
+- 启用记忆通过关键词、重要度、最近使用、数量/Token 上限选择，不立即引入向量库；清楚区分角色指令及记忆事实数据。
+- 现有清理私聊时会先调用模型提炼记忆，再清空记录。应提供仅删除、明确授权先提炼再删除、取消三项，默认不在删除时隐藏发起模型请求；提炼失败须报告。
+
+**验收**：长聊天不会反复发送已摘要历史或无限膨胀；编辑/删除压缩范围、记忆过多、摘要失败、群聊多模型，均有单测和真实场景测试。
+
+### P0-04 备份、迁移及删除安全
+
+**实际发现**：`BackupRepository.importJson` 逐项 upsert，未见整体 Room 事务，异常可能造成部分导入；JSON 未打包图片/聊天背景本地文件，头像跨设备会回退，也未形成未来附件完整备份。Room v5 `exportSchema=false`，需建立迁移测试基线。
+
+- 导入前解析、版本校验、数量/大小限制、引用完整性校验及冲突统计；所有 DB 变更使用统一事务，失败回滚。
+- 保留现有 JSON 兼容，增加版本化 ZIP 备份（manifest、JSON、头像、背景、附件）；验证路径，不能接受可写到任意位置的媒体路径；临时文件失败清理。默认不包含 API Key。
+- 明确合并/覆盖/取消，覆盖需确认；旧备份恢复不破坏已有数据。聊天记录即使没有 Key，仍是隐私内容，导出应提示。
+- 清空、删除好友、删除群分别处理关联消息、记忆、成员和媒体引用，避免孤儿数据及误删共同资源。
+- 开启 Room schema 导出并提交 schema 与迁移测试；5→后续版本逐步迁移，不用 destructive migration 修复个人历史数据。
+
+**验收**：坏文件、版本不兼容、导入中途失败、重复 ID、资源缺失、升级迁移、导出/卸载后恢复均能处理，现有 JSON 仍可读取。
+
+### P0-05 渠道能力和安全策略
+
+- 保留现有针对实际模型网关的 TLS 配置，不实现 TrustAll，不关闭主机名验证。当前 CleartextGuard 使用一个全局开关，manifest/xml 允许明文；改为按明确渠道/主机或本地地址授权，默认 HTTPS。对于带 Key 的 HTTP 提示风险并处理重定向目标校验。日志及诊断不出现明文密钥。
+- 增加轻量 ModelConfig：providerId、modelId、contextWindow、maxOutputTokens、supportsVision、supportsReasoning、supportsTools、supportsStreaming、协议参数映射。未知能力标未知或由用户配置，不默认全部支持。
+- 对不支持模型列表接口的网关保留手填模型；区分连接测试、模型列表和真实聊天请求成功。不同模型输出参数名按协议与已知能力适配。
+- 增加 MockWebServer 用例：显式 null、缺字段、非 SSE、异常中断、非标准响应、取消、重定向和明文限制。未获授权不调用真实远程模型测试。
+
+## 5. P1 日常体验（建议 v0.3.0）
+
+### P1-01 好友主私聊 + 独立话题
+
+每个 Friend 保留默认 PRIVATE 主私聊（PRIMARY），允许新增独立 TOPIC，具备单独历史、摘要、草稿，可选共享好友记忆。仍使用 QQ 式主聊天入口，话题放在好友/聊天菜单，避免首页过度复杂。
+
+- Thread 增加 kind、parentThreadId（或等价关系）、归档及更新时间；保留 PRIVATE/GROUP 设计。
+- 迁移现有好友唯一主私聊，若已有重复会话则保留为独立话题，不删除历史。
+- 可新建、切换、重命名、归档、清理上下文、临时聊天；删除前确认，优先归档。历史聊天记录和上下文分离。
+
+### P1-02 安全编辑、消息版本、全文搜索、收藏
+
+- 当前重新生成和编辑会删除后续消息。新增 replyGroupId/variantIndex/activeVersion 或等价分支模型，保存原回答并可左右切换；只有活跃分支进入上下文。编辑旧消息需确认并在新分支继续，不隐式删除大段历史。
+- 当前历史页的标题、预览过滤升级为 Room 消息级全文查询。先用参数化 LIKE + 分页，实测需要再上 FTS；支持按好友/日期筛选，从结果跳转至具体消息。
+- 收藏消息、复制代码/Markdown、分享、导出会话、引用回复、按 threadId 保存输入草稿。用户主动上滑时不自动跳到底部，提供回到最新消息入口。
+- 长会话采用分页/逐步读取（当前 `MessageDao.observeByThread` 全量订阅值得优化）。避免每次流式增量都对数千条消息进行高开销计算。
+
+### P1-03 好友与记忆体验
+
+- 保持现有手动记忆管理 UI；新增全局记忆、好友独立记忆、来源/更新时间、可编辑、重要度、去重、查看本轮实际命中的记忆，自动提炼默认需确认或明确开启。
+- 好友可克隆、单独导出/导入配置（不含 Key 与私密聊天），增加可视化称呼、交流风格、回复长度、角色背景等字段，由 PromptBuilder 组合；仍保留高级 System Prompt。
+- 固定在线状态不表示真实连接；可显示待机/正在回复/配置缺失/模型不可用等真实信息。
+
+### P1-04 玻璃主题打磨（复用当前未提交的 UI）
+
+- 保留消息/通讯录/我三标签、悬浮底栏和现有外观页面，补充全局主题及好友/群聊独立背景/色彩，允许恢复跟随全局。
+- 继续支持透明度、模糊、自定义图片、浅暗主题、字号；重点验证长文本、代码块、键盘弹起、系统栏、返回手势和对比度。
+- 图片按屏幕尺寸解码与缓存，避免每个聊天气泡独立执行高开销实时模糊。提供低性能模式，关闭不必要动画/模糊。
+- 优先在本人小米 15 上实测，而非承诺无法验证的 FPS 与耗电指标。
+
+### P1-05 私人 APK 安装及备份
+
+- 支持聊天 Markdown/TXT 导出、可选密码加密数据备份（默认不含 Key，不明文保存密码）。备份须可恢复文字和使用到的媒体资源。
+- 不上架仍要固定私人签名：保持 `applicationId=com.aichat.app`、同一个私人签名、递增 `versionCode`；密钥不提交 Git、不进入普通备份或聊天。不用不同签名 APK 直接覆盖已安装版本。验证覆盖升级后本地聊天与配置不丢失。
+- 开发使用 assembleDebug/testDebugUnitTest；稳定版本生成验证签名的 APK，保存变更日志和可回退备份。
+
+## 6. P2 多模态与群聊增强（建议 v0.4.0）
+
+### P2-01 图片消息（先开发）
+
+- 利用已存在的 ContentPart.Image、OpenAI/Anthropic 图片协议编码，接入图片选择、发送前预览/取消、适度压缩、私有目录保存、查看及安全清理。去除不必要的照片 EXIF。
+- Message 支持 TEXT/IMAGE/MIXED；增加附件实体（messageId、MIME、私有路径、尺寸/大小、状态）。不将整张 base64 长期写入数据库；发送请求时生成必要内容。
+- 按 ModelConfig 判断视觉能力；未知则提示，不支持时允许切换模型或取消；不能自动向其他渠道发送图片。控制图片历史重复上传，用户明确选择历史图像是否参与上下文。
+- 验证两种协议、断网/中断、附件删除、备份与恢复、模型不支持视觉的降级。
+
+### P2-02 语音与角色专属声音
+
+- 先用系统 SpeechRecognizer 转文字，用户发起时申请录音权限；失败/不可用时回退键盘。
+- 使用系统 TextToSpeech 做基础朗读，每个好友可以设置语言、音色、语速、自动朗读；预留 TtsProvider/SttProvider 以便以后接第三方或本地引擎，不承诺系统语音一定接近真人。
+- 不默认后台录音/上传音频；播放可暂停、停止，处理音频焦点及生命周期。
+
+### P2-03 群聊增强
+
+- 保留现有规则：@ 谁由谁回答，否则按成员顺序，每轮最多回答一次，不让 AI 无限自动接话。
+- 每群可配置本轮回复人数/模型调用预算；@ 绑定稳定成员 ID，处理同名、长短名字，无效 @ 不应意外触发全员付费请求。
+- 支持停止整轮、跳过/单独重试失败成员、显示各模型用量；完成群聊摘要与上下文预算。群消息可能分别发送至不同服务商，需使用前提示。
+
+## 7. P3 实用增强（可选，不阻塞之前版本）
+
+| 功能 | 实现约束 |
+|---|---|
+| 主动问候 | 用户选择好友、频率、时段和每日调用预算；默认关闭模型主动调用；先做本地提醒与尽力而为的后台触发，不承诺精确时间/长驻后台 |
+| 多模型对比 | 同一问题向用户选择的少量模型独立发送，不同于群聊；发起前显示调用次数，支持统一停止 |
+| 模型用量 | 按好友、渠道、模型、日期汇总真实 usage，缺失标估算/未知；仅在提供单价时费用估算，不能替代服务商账单 |
+| 应用锁与隐私 | 可选设备凭据/生物识别、聊天页防截图、临时聊天、控制记忆与外发数据 |
+| 快捷 Prompt / 文件理解 | 编程/翻译模板；用户选定的本地 TXT/PDF 为先，发送前提示范围、大小和内容 |
+| MCP / 本地模型 | 远期按实际需求接入用户已有服务，工具默认关闭，副作用操作明确确认；不打包超大模型权重或牺牲日常温控/待机 |
+
+## 8. 数据模型增量规划（保留当前 Room v5）
+
+| 实体 | 下一步增量 |
+|---|---|
+| Friend | 结构化人设、专属主题及声音 |
+| Thread | PRIMARY/TOPIC、归档、草稿、摘要覆盖边界/版本 |
+| Message | requestId、providerId、更新时间、中断终态、变体/分支及引用/附件 |
+| Provider / Model | ModelConfig 能力、上下文、参数映射、HTTP 主机级授权 |
+| Memory | global/friend 作用域、重要度、去重、可确认召回及预算 |
+| Attachment | messageId、私有文件、MIME、大小、状态（不把媒体长期放 base64） |
+| Favorite | messageId、时间、标签，可选内容快照 |
+
+每次只增加当前里程碑所需字段与索引；保持 ID 稳定、引用完整、事务化；同步提交数据库 migration、备份 schema 和相应测试，不做一次多版本大迁移。
+
+## 9. 页面与视觉结构
+
+保持原创设计，三标签「消息 / 通讯录 / 我」，不扩大一级导航项。
+
+| 页面 | 主要职责 |
+|---|---|
+| 消息 | 好友和会话列表、置顶、未读、最后回复、搜索 |
+| 通讯录 | 好友、人设、详情、创建/克隆角色、群聊入口 |
+| 聊天 | 当前模型、输入/发送/停止、消息操作、引用、话题、草稿、错误恢复 |
+| 好友详情 | 人设、模型、记忆、独立主题/语音配置、角色导出 |
+| 我的 | 渠道、外观、历史/收藏、备份、隐私、用量、关于 |
+
+## 10. 里程碑与执行要求
+
+### 10.1 先完成当前开发检查点
+
+1. 查看 Git status/diff，保留当前未提交 UI 成果，不使用 reset --hard，不擅自覆盖、提交用户未完成功能。
+2. 依照 `BUILD-NOTES.md` 已知的 JDK17/Android SDK/Gradle 路径执行 `:app:assembleDebug :app:testDebugUnitTest`；记录新执行结果。既有 81 项测试须保持通过，新增用例计入测试数量。
+3. 在小米 15 上验证当前 UI、渠道及聊天功能。签名和本地 SDK 路径以及 API Key 不提交 Git。
+
+| 里程碑 | 内容 | 完成标准 |
+|---|---|---|
+| M7.1 | P0-01 请求状态机、停止、恢复、页面生命周期 | 流式/取消/断网/并发/切换/进程恢复全部可回归 |
+| M7.2 | P0-02/03 消息预览与未读、动态上下文和记忆 | 预览正确；摘要与历史不重复，编辑与群聊一致 |
+| M7.3 | P0-04/05 备份事务、迁移、模型能力与网络策略 | 旧数据升级及恢复安全；真实渠道可验证 |
+| M7.4 | P0 真机回归、固定签名 APK v0.2.0 | 可覆盖安装，不丢已有聊天与配置 |
+| M8 | P1 话题、消息版本、搜索/草稿、外观与好友 | 日常聊天痛点解决，无内容误删除，发布 v0.3.0 |
+| M9 | P2 图片、语音、群聊完善 | 多模态全链路与异常处理通过，发布 v0.4.0 |
+| M10 | P3 个人特色增强 | 按本人真实使用需求逐项加入，可独立关闭 |
+
+### 10.2 每个稳定私用版本的真机验收
+
+- 同签名覆盖安装，好友、聊天、记忆、主题、模型渠道与 Key 保持有效。
+- 私聊/群聊、停止/返回/重试、断网恢复、页面重建、进程中断后恢复。
+- 长文本/代码与长历史、搜索收藏、清空和备份恢复、隐私与模型错误提示。
+- 浅/深主题、玻璃透明度/模糊、自定义背景、键盘和手势返回、状态栏/底栏交互；记录实际卡顿、发热、后台耗电和崩溃，不凭空宣称性能指标。
+
+## 11. 下一次开发任务（直接执行入口）
+
+> 以当前工程及未提交的 UI 改动为基线，先完成 P0-01 和 P0-02：修复停止生成状态判定、网络取消、发送竞态、切换页面任务丢失风险；统一消息终态、会话预览及未读更新。新增覆盖相关边界的测试，保持现有功能、数据库和签名不变。再按实际测试结果完成 P0-03/04/05。不要从头开发、重做 UI 或立即加入语音。
+
+之后优先独立话题、消息版本和全文搜索，而不是继续堆叠页面。对一款仅供自用的 AI 聊天 APK，稳定、轻量、隐私、数据可恢复和长期可覆盖升级，比商业化需求及过度架构更重要。

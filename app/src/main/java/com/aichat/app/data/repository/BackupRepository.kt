@@ -1,11 +1,17 @@
 package com.aichat.app.data.repository
 
+import com.aichat.app.data.avatar.AvatarFileChecker
+import com.aichat.app.data.avatar.AvatarRefs
+import com.aichat.app.data.background.BackgroundRefs
+import com.aichat.app.data.datastore.SettingsStore
 import com.aichat.app.data.local.BackupFile
 import com.aichat.app.data.local.BackupFriend
 import com.aichat.app.data.local.BackupMemory
 import com.aichat.app.data.local.BackupMessage
+import com.aichat.app.data.local.BackupModelConfig
 import com.aichat.app.data.local.BackupProvider
 import com.aichat.app.data.local.BackupResult
+import com.aichat.app.data.local.BackupSettings
 import com.aichat.app.data.local.BackupStats
 import com.aichat.app.data.local.BackupThread
 import com.aichat.app.data.local.FriendDao
@@ -14,18 +20,33 @@ import com.aichat.app.data.local.MemoryDao
 import com.aichat.app.data.local.MemoryEntity
 import com.aichat.app.data.local.MessageDao
 import com.aichat.app.data.local.MessageEntity
+import com.aichat.app.domain.model.MessageStatus
+import com.aichat.app.data.local.ModelConfigDao
+import com.aichat.app.data.local.ModelConfigEntity
 import com.aichat.app.data.local.ProviderDao
 import com.aichat.app.data.local.ProviderEntity
 import com.aichat.app.data.local.ThreadDao
 import com.aichat.app.data.local.ThreadEntity
+import com.aichat.app.data.local.TransactionRunner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 数据导入导出：纯 JSON 文件，不需要存储权限（由调用方通过 SAF 写入/读取）。
- * 导出不含 API Key；导入采用 upsert 合并，不会删除本地已有数据。
+ * 数据导入导出：
+ * - JSON：纯数据备份（兼容旧版 v1），不含 API Key；
+ * - ZIP：版本化备份包（manifest.json + data.json + media/avatars/... + media/backgrounds/...），
+ *   默认包含头像与聊天背景媒体文件，换设备恢复后不依赖原文件。
+ * 导入采用 upsert 合并；整个导入在单个 Room 事务内执行，任何异常都会回滚，媒体文件同步清理。
  */
 @Singleton
 class BackupRepository @Inject constructor(
@@ -35,7 +56,11 @@ class BackupRepository @Inject constructor(
     private val providerDao: ProviderDao,
     private val memoryDao: MemoryDao,
     private val groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
-    private val avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
+    private val modelConfigDao: ModelConfigDao,
+    private val tx: TransactionRunner,
+    private val settingsStore: SettingsStore? = null,
+    private val mediaStore: BackupMediaStore? = null,
+    private val avatarChecker: AvatarFileChecker = AvatarFileChecker { false },
 ) {
     private val json = Json {
         prettyPrint = true
@@ -44,7 +69,91 @@ class BackupRepository @Inject constructor(
         explicitNulls = false
     }
 
-    suspend fun exportJson(): String {
+    private val compactJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    suspend fun exportJson(): String = json.encodeToString(buildBackupFile())
+
+    /** 导出 ZIP 备份包：包含数据 JSON 与（可选）头像/背景媒体文件；媒体文件缺失时跳过。 */
+    suspend fun exportZip(includeMedia: Boolean = true): ByteArray = withContext(Dispatchers.IO) {
+        val file = buildBackupFile()
+        val mediaPaths = collectMediaPaths(file, includeMedia)
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry(MANIFEST_ENTRY))
+            zip.write(
+                compactJson.encodeToString(
+                    BackupManifest(file.schemaVersion, System.currentTimeMillis(), mediaPaths)
+                ).toByteArray(Charsets.UTF_8)
+            )
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry(DATA_ENTRY))
+            zip.write(compactJson.encodeToString(file).toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            mediaPaths.forEach { path ->
+                val bytes = mediaStore?.read(path) ?: return@forEach
+                zip.putNextEntry(ZipEntry(MEDIA_PREFIX + path))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        out.toByteArray()
+    }
+
+    /** 兼容入口：自动识别 JSON 或 ZIP 字节并导入。 */
+    suspend fun importBytes(bytes: ByteArray): BackupResult {
+        if (isZip(bytes)) return importZipBytes(bytes)
+        return importJson(bytes.toString(Charsets.UTF_8))
+    }
+
+    suspend fun importJson(raw: String): BackupResult {
+        val file = try {
+            compactJson.decodeFromString<BackupFile>(raw)
+        } catch (e: Exception) {
+            return BackupResult.Failure("备份文件格式无法解析：${e.message ?: "未知错误"}")
+        }
+        return when (val v = BackupValidator.validate(file, raw.length)) {
+            is BackupValidation.Invalid -> BackupResult.Failure(v.message)
+            is BackupValidation.Valid -> applyImport(v.file, media = emptyMap(), warnings = v.warnings)
+        }
+    }
+
+    suspend fun importZipBytes(bytes: ByteArray): BackupResult = withContext(Dispatchers.IO) {
+        val entries = try {
+            readZip(bytes)
+        } catch (e: Exception) {
+            return@withContext BackupResult.Failure("ZIP 备份无法读取：${e.message ?: "文件损坏"}")
+        }
+        val manifest = entries[MANIFEST_ENTRY]?.let {
+            runCatching { compactJson.decodeFromString<BackupManifest>(it.toString(Charsets.UTF_8)) }.getOrNull()
+        }
+        if (manifest != null && manifest.schemaVersion > BackupFile.SCHEMA_VERSION) {
+            return@withContext BackupResult.Failure("备份版本过新（v${manifest.schemaVersion}），请升级应用后再导入")
+        }
+        val dataBytes = entries[DATA_ENTRY] ?: return@withContext BackupResult.Failure("ZIP 备份缺少 data.json")
+        val file = try {
+            compactJson.decodeFromString<BackupFile>(dataBytes.toString(Charsets.UTF_8))
+        } catch (e: Exception) {
+            return@withContext BackupResult.Failure("备份数据格式无法解析：${e.message ?: "未知错误"}")
+        }
+        val media = LinkedHashMap<String, ByteArray>()
+        entries.forEach { (name, content) ->
+            if (!name.startsWith(MEDIA_PREFIX)) return@forEach
+            val path = name.removePrefix(MEDIA_PREFIX)
+            if (BackupValidator.isSafeMediaPath(path)) media[path] = content
+        }
+        when (val v = BackupValidator.validate(file)) {
+            is BackupValidation.Invalid -> BackupResult.Failure(v.message)
+            is BackupValidation.Valid -> applyImport(v.file, media, v.warnings)
+        }
+    }
+
+    // ---- 导出数据组装 ----
+
+    private suspend fun buildBackupFile(): BackupFile {
         val friends = friendDao.listAll().map {
             BackupFriend(
                 id = it.id, name = it.name, avatar = it.avatar, signature = it.signature,
@@ -59,6 +168,7 @@ class BackupRepository @Inject constructor(
                 id = it.id, type = it.type, friendId = it.friendId, title = it.title,
                 pinned = it.pinned, muted = it.muted, summary = it.summary,
                 compressedUpToMessageId = it.compressedUpToMessageId, createdAt = it.createdAt,
+                summaryProviderId = it.summaryProviderId, summaryModel = it.summaryModel,
             )
         }
         val messages = messageDao.listAll().map {
@@ -68,19 +178,21 @@ class BackupRepository @Inject constructor(
                 reasoningContent = it.reasoningContent, status = it.status, model = it.model,
                 errorMessage = it.errorMessage, promptTokens = it.promptTokens,
                 completionTokens = it.completionTokens, createdAt = it.createdAt,
+                requestId = it.requestId, updatedAt = it.updatedAt,
             )
         }
         val providers = providerDao.listAll().map {
             BackupProvider(
                 id = it.id, type = it.type, name = it.name, baseUrl = it.baseUrl,
                 modelIds = it.modelIds, defaultModel = it.defaultModel, isEnabled = it.isEnabled,
-                createdAt = it.createdAt, updatedAt = it.updatedAt,
+                createdAt = it.createdAt, updatedAt = it.updatedAt, allowCleartext = it.allowCleartext,
             )
         }
         val memories = memoryDao.listAll().map {
             BackupMemory(
                 id = it.id, friendId = it.friendId, content = it.content, source = it.source,
                 enabled = it.enabled, createdAt = it.createdAt, updatedAt = it.updatedAt,
+                importance = it.importance, lastUsedAt = it.lastUsedAt, useCount = it.useCount,
             )
         }
         val groupMembers = groupMemberDao.listAll().map {
@@ -88,7 +200,27 @@ class BackupRepository @Inject constructor(
                 threadId = it.threadId, friendId = it.friendId, sortOrder = it.sortOrder,
             )
         }
-        val file = BackupFile(
+        val modelConfigs = modelConfigDao.listAll().map {
+            BackupModelConfig(
+                providerId = it.providerId, modelId = it.modelId, contextWindow = it.contextWindow,
+                maxOutputTokens = it.maxOutputTokens, supportsVision = it.supportsVision,
+                supportsReasoning = it.supportsReasoning, supportsTools = it.supportsTools,
+                supportsStreaming = it.supportsStreaming, updatedAt = it.updatedAt,
+            )
+        }
+        val settings = settingsStore?.let { store ->
+            val s = store.settingsSnapshot()
+            BackupSettings(
+                userName = s.userName,
+                userAvatar = s.userAvatar,
+                chatBackground = s.chatBackground,
+                themeMode = s.themeMode.name,
+                fontSizeScale = s.fontSizeScale,
+                glassOpacity = s.glassOpacity,
+                glassBlur = s.glassBlur,
+            )
+        }
+        return BackupFile(
             exportedAt = System.currentTimeMillis(),
             friends = friends,
             threads = threads,
@@ -96,23 +228,58 @@ class BackupRepository @Inject constructor(
             memories = memories,
             groupMembers = groupMembers,
             providers = providers,
+            modelConfigs = modelConfigs,
+            settings = settings,
         )
-        return json.encodeToString(file)
     }
 
-    suspend fun importJson(raw: String): BackupResult {
-        val file = try {
-            json.decodeFromString<BackupFile>(raw)
-        } catch (e: Exception) {
-            return BackupResult.Failure("备份文件格式无法解析：${e.message ?: "未知错误"}")
+    private fun collectMediaPaths(file: BackupFile, includeMedia: Boolean): List<String> {
+        if (!includeMedia) return emptyList()
+        val paths = LinkedHashSet<String>()
+        file.friends.forEach { if (AvatarRefs.isImageRef(it.avatar)) paths += it.avatar }
+        file.settings?.let { s ->
+            if (AvatarRefs.isImageRef(s.userAvatar)) paths += s.userAvatar
+            if (BackgroundRefs.isImageRef(s.chatBackground)) paths += s.chatBackground
         }
-        if (file.schemaVersion > BackupFile.SCHEMA_VERSION) {
-            return BackupResult.Failure("备份版本过新（v${file.schemaVersion}），请升级应用后再导入")
-        }
-        return runCatching {
+        val store = mediaStore ?: return emptyList()
+        return paths.filter { store.read(it) != null }
+    }
+
+    // ---- 导入：单事务 + 回滚 ----
+
+    private suspend fun applyImport(
+        file: BackupFile,
+        media: Map<String, ByteArray>,
+        warnings: List<String>,
+    ): BackupResult = try {
+        val stats = tx.run { importInTransaction(file, media) }
+        BackupResult.Success(stats.copy(mediaFiles = media.size, warnings = warnings))
+    } catch (e: Exception) {
+        BackupResult.Failure("导入失败，已回滚全部更改：${e.message ?: "未知错误"}")
+    }
+
+    private suspend fun importInTransaction(file: BackupFile, media: Map<String, ByteArray>): BackupStats {
+        val importedPaths = mutableListOf<String>()
+        val store = mediaStore
+        var mediaCount = 0
+        return try {
+            if (store != null && media.isNotEmpty()) {
+                media.forEach { (path, bytes) ->
+                    if (store.write(path, bytes)) {
+                        importedPaths += path
+                        mediaCount++
+                    }
+                }
+            }
+            val friendIds = file.friends.map { it.id }.toSet()
+            val threadIds = file.threads.map { it.id }.toSet()
+            var overwritten = 0
+            var skippedStale = 0
+
             file.friends.forEach { f ->
-                // 图片头像是设备本地文件，换设备导入后文件不存在时回退为默认 emoji，避免指向失效路径。
-                val avatar = if (com.aichat.app.data.avatar.AvatarRefs.isImageRef(f.avatar) && !avatarChecker.exists(f.avatar)) {
+                if (friendDao.findById(f.id) != null) overwritten++
+                // 图片头像是设备本地文件；ZIP 已带回文件或本地已有则保留，否则回退为默认 emoji。
+                val avatar = if (AvatarRefs.isImageRef(f.avatar) && f.avatar !in media && !avatarChecker.exists(f.avatar)) {
                     "🙂"
                 } else {
                     f.avatar
@@ -127,64 +294,173 @@ class BackupRepository @Inject constructor(
                     )
                 )
             }
+
+            val messagesByThread = file.messages
+                .filter { it.threadId in threadIds }
+                .groupBy { it.threadId }
+            val cursorValid = file.messages.associate { it.id to it.threadId }
+
             file.threads.forEach { t ->
-                val lastMessage = file.messages.filter { it.threadId == t.id }.maxByOrNull { it.createdAt }
+                if (threadDao.findById(t.id) != null) overwritten++
+                val raw = messagesByThread[t.id].orEmpty()
+                val normalized = raw.map { m ->
+                    if (m.status == MessageStatus.STREAMING.name) {
+                        skippedStale++
+                        m.copy(status = MessageStatus.INTERRUPTED.name)
+                    } else m
+                }
+                val lastEffective = normalized
+                    .filter { PreviewPolicy.isEffectivePreview(it.toEntity()) }
+                    .maxWithOrNull(compareBy<BackupMessage> { it.createdAt }.thenBy { it.updatedAt })
+                val cursor = t.compressedUpToMessageId?.takeIf { c -> cursorValid[c] == t.id }
+                val summary = if (t.compressedUpToMessageId != null && cursor == null) null else t.summary
                 threadDao.upsert(
                     ThreadEntity(
                         id = t.id, type = t.type, friendId = t.friendId, title = t.title,
-                        lastMessagePreview = lastMessage?.content?.take(60),
-                        lastMessageAt = lastMessage?.createdAt ?: t.createdAt,
+                        lastMessagePreview = lastEffective?.let { PreviewPolicy.previewOf(it.toEntity()) },
+                        lastMessageAt = lastEffective?.let { maxOf(it.createdAt, it.updatedAt) } ?: t.createdAt,
                         pinned = t.pinned, muted = t.muted, unreadCount = 0,
-                        summary = t.summary, compressedUpToMessageId = t.compressedUpToMessageId,
+                        summary = summary, compressedUpToMessageId = cursor,
                         createdAt = t.createdAt,
+                        summaryProviderId = t.summaryProviderId, summaryModel = t.summaryModel,
                     )
                 )
             }
+
             file.messages.forEach { m ->
+                if (m.threadId !in threadIds) return@forEach
+                val status = if (m.status == MessageStatus.STREAMING.name) MessageStatus.INTERRUPTED.name else m.status
                 messageDao.upsert(
                     MessageEntity(
                         id = m.id, threadId = m.threadId, senderType = m.senderType,
                         senderFriendId = m.senderFriendId, contentType = m.contentType,
                         content = m.content, reasoningContent = m.reasoningContent,
-                        status = m.status, model = m.model, errorMessage = m.errorMessage,
+                        status = status, model = m.model, errorMessage = m.errorMessage,
                         promptTokens = m.promptTokens, completionTokens = m.completionTokens,
                         createdAt = m.createdAt,
+                        requestId = m.requestId,
+                        updatedAt = if (m.updatedAt > 0) m.updatedAt else m.createdAt,
                     )
                 )
             }
+
             file.providers.forEach { p ->
+                if (providerDao.findById(p.id) != null) overwritten++
                 providerDao.upsert(
                     ProviderEntity(
                         id = p.id, type = p.type, name = p.name, baseUrl = p.baseUrl,
                         modelIds = p.modelIds, defaultModel = p.defaultModel, isEnabled = p.isEnabled,
                         createdAt = p.createdAt, updatedAt = p.updatedAt,
+                        allowCleartext = p.allowCleartext,
                     )
                 )
             }
+
             file.memories.forEach { m ->
+                if (m.friendId !in friendIds) return@forEach
+                if (memoryDao.findById(m.id) != null) overwritten++
                 memoryDao.upsert(
                     MemoryEntity(
                         id = m.id, friendId = m.friendId, content = m.content, source = m.source,
                         enabled = m.enabled, createdAt = m.createdAt, updatedAt = m.updatedAt,
+                        importance = m.importance.coerceIn(1, 5), lastUsedAt = m.lastUsedAt, useCount = m.useCount,
                     )
                 )
             }
-            if (file.groupMembers.isNotEmpty()) {
+
+            val validMembers = file.groupMembers.filter { it.threadId in threadIds && it.friendId in friendIds }
+            if (validMembers.isNotEmpty()) {
                 groupMemberDao.upsertAll(
-                    file.groupMembers.map {
+                    validMembers.map {
                         com.aichat.app.data.local.GroupMemberEntity(it.threadId, it.friendId, it.sortOrder)
                     }
                 )
             }
-            BackupResult.Success(
-                BackupStats(
-                    friends = file.friends.size,
-                    threads = file.threads.size,
-                    messages = file.messages.size,
-                    providers = file.providers.size,
-                    memories = file.memories.size,
+
+            file.modelConfigs.forEach { c ->
+                modelConfigDao.upsert(
+                    ModelConfigEntity(
+                        providerId = c.providerId, modelId = c.modelId, contextWindow = c.contextWindow,
+                        maxOutputTokens = c.maxOutputTokens, supportsVision = c.supportsVision,
+                        supportsReasoning = c.supportsReasoning, supportsTools = c.supportsTools,
+                        supportsStreaming = c.supportsStreaming, updatedAt = c.updatedAt,
+                    )
                 )
+            }
+
+            file.settings?.let { s ->
+                settingsStore?.applyBackupSettings(
+                    s,
+                    hasAvatarMedia = s.userAvatar in media || !AvatarRefs.isImageRef(s.userAvatar),
+                    hasBackgroundMedia = s.chatBackground in media || !BackgroundRefs.isImageRef(s.chatBackground),
+                )
+            }
+
+            BackupStats(
+                friends = file.friends.size,
+                threads = file.threads.size,
+                messages = file.messages.count { it.threadId in threadIds },
+                providers = file.providers.size,
+                memories = file.memories.count { it.friendId in friendIds },
+                modelConfigs = file.modelConfigs.size,
+                mediaFiles = mediaCount,
+                skippedStaleStreaming = skippedStale,
+                overwritten = overwritten,
             )
-        }.getOrElse { BackupResult.Failure("导入失败：${it.message ?: "未知错误"}") }
+        } catch (e: Exception) {
+            // 数据库事务回滚后，清理本次已写入的媒体文件，避免残留。
+            importedPaths.forEach { path -> store?.delete(path) }
+            throw e
+        }
+    }
+
+    private fun BackupMessage.toEntity(): MessageEntity = MessageEntity(
+        id = id, threadId = threadId, senderType = senderType, senderFriendId = senderFriendId,
+        contentType = contentType, content = content, reasoningContent = reasoningContent,
+        status = status, model = model, errorMessage = errorMessage,
+        promptTokens = promptTokens, completionTokens = completionTokens, createdAt = createdAt,
+        requestId = requestId, updatedAt = updatedAt,
+    )
+
+    // ---- ZIP 工具 ----
+
+    private fun isZip(bytes: ByteArray): Boolean =
+        bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte() &&
+            (bytes[2].toInt() == 3 || bytes[2].toInt() == 5 || bytes[2].toInt() == 7) && bytes[3].toInt() == 4
+
+    private fun readZip(bytes: ByteArray): Map<String, ByteArray> {
+        val result = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            var total = 0L
+            while (true) {
+                val entry: ZipEntry = zip.nextEntry ?: break
+                if (entry.isDirectory) continue
+                val name = entry.name
+                if (name.startsWith(MEDIA_PREFIX) && !BackupValidator.isSafeMediaPath(name.removePrefix(MEDIA_PREFIX))) {
+                    throw IllegalArgumentException("备份包包含非法媒体路径：$name")
+                }
+                val content = zip.readBytes()
+                total += content.size
+                if (total > MAX_ZIP_DECOMPRESSED_BYTES) throw IllegalArgumentException("备份包解压后过大")
+                if (name == MANIFEST_ENTRY || name == DATA_ENTRY || name.startsWith(MEDIA_PREFIX)) {
+                    result[name] = content
+                }
+            }
+        }
+        return result
+    }
+
+    @Serializable
+    data class BackupManifest(
+        val schemaVersion: Int,
+        val exportedAt: Long,
+        val mediaPaths: List<String> = emptyList(),
+    )
+
+    private companion object {
+        const val MANIFEST_ENTRY = "manifest.json"
+        const val DATA_ENTRY = "data.json"
+        const val MEDIA_PREFIX = "media/"
+        const val MAX_ZIP_DECOMPRESSED_BYTES = 256L * 1024 * 1024
     }
 }

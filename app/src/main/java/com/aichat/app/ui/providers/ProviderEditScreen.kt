@@ -103,6 +103,31 @@ fun ProviderEditScreen(
                     )
                 }
                 item {
+                    val httpWarning = state.baseUrl.trim().startsWith("http://", ignoreCase = true)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("允许此渠道使用明文 HTTP", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (httpWarning) {
+                                    "Base URL 为 http://，开启后将明文传输请求与 API Key（仅放行该主机）"
+                                } else {
+                                    "默认只允许 HTTPS；仅当渠道确实不支持 HTTPS 时开启"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (httpWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = state.allowCleartext,
+                            onCheckedChange = viewModel::onAllowCleartextChange,
+                        )
+                    }
+                }
+                item {
                     OutlinedTextField(
                         value = state.apiKey,
                         onValueChange = viewModel::onApiKeyChange,
@@ -194,6 +219,57 @@ fun ProviderEditScreen(
                         )
                     }
                 }
+                item {
+                    Text("默认模型能力（可选，留空按保守上限估算）", style = MaterialTheme.typography.labelLarge)
+                }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = state.contextWindowText,
+                            onValueChange = viewModel::onContextWindowChange,
+                            label = { Text("上下文窗口") },
+                            placeholder = { Text("如 128000") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            colors = glassTextFieldColors(),
+                        )
+                        OutlinedTextField(
+                            value = state.maxOutputTokensText,
+                            onValueChange = viewModel::onMaxOutputTokensChange,
+                            label = { Text("最大输出") },
+                            placeholder = { Text("如 8192") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            colors = glassTextFieldColors(),
+                        )
+                    }
+                }
+                item {
+                    CapabilityRow(
+                        label = "支持图片输入",
+                        value = state.supportsVision,
+                        onChange = viewModel::onSupportsVisionChange,
+                    )
+                }
+                item {
+                    CapabilityRow(
+                        label = "支持推理/思考",
+                        value = state.supportsReasoning,
+                        onChange = viewModel::onSupportsReasoningChange,
+                    )
+                }
+                item {
+                    CapabilityRow(
+                        label = "支持流式输出",
+                        value = state.supportsStreaming,
+                        onChange = viewModel::onSupportsStreamingChange,
+                    )
+                }
         }
         Button(
             onClick = viewModel::save,
@@ -210,5 +286,26 @@ fun ProviderEditScreen(
 
     if (state.saved) {
         androidx.compose.runtime.LaunchedEffect(Unit) { onBack() }
+    }
+}
+
+/** 三态能力开关：未知（null）/ 支持（true）/ 不支持（false），未知不承诺支持。 */
+@Composable
+private fun CapabilityRow(
+    label: String,
+    value: Boolean?,
+    onChange: (Boolean?) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = value == null, onClick = { onChange(null) }, label = { Text("未知") })
+            FilterChip(selected = value == true, onClick = { onChange(true) }, label = { Text("支持") })
+            FilterChip(selected = value == false, onClick = { onChange(false) }, label = { Text("不支持") })
+        }
     }
 }

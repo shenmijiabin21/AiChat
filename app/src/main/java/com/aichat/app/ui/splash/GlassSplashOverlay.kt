@@ -147,7 +147,7 @@ fun GlassSplashOverlay(
 
 /** 玻璃圆盘徽标：渐变底 + 亮边 + 高光 + 内部白色气泡（与启动器图标一致的视觉）。 */
 @Composable
-private fun GlassLogoBadge(modifier: Modifier = Modifier) {
+fun GlassLogoBadge(modifier: Modifier = Modifier) {
     val style = LocalGlassStyle.current
     val shape = CircleShape
     Box(

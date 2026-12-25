@@ -1,8 +1,9 @@
 <resources>
     <string name="app_name">AI 好友</string>
     <string name="tab_messages">消息</string>
-    <string name="tab_contacts">通讯录</string>
-    <string name="tab_me">我</string>
+    <string name="tab_contacts">AI 伙伴</string>
+    <string name="tab_partners">AI 伙伴</string>
+    <string name="tab_me">我的</string>
     <string name="messages_placeholder_title">还没有聊天</string>
     <string name="messages_placeholder_body">在「通讯录」添加 AI 好友后，就能在这里开始私聊。</string>
     <string name="contacts_placeholder_title">还没有 AI 好友</string>

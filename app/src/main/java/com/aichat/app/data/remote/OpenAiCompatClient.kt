@@ -3,17 +3,19 @@ package com.aichat.app.data.remote
 import com.aichat.app.domain.model.ChatMessage
 import com.aichat.app.domain.model.ChatRequest
 import com.aichat.app.domain.model.ContentPart
-import com.aichat.app.domain.model.ProviderType
 import com.aichat.app.domain.model.StreamEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -22,7 +24,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -46,11 +48,13 @@ class OpenAiCompatClient @Inject constructor(
 
     override fun streamChat(provider: ProviderRuntime, request: ChatRequest): Flow<StreamEvent> = flow {
         val body = buildChatBody(request)
+        val host = provider.baseUrl.toHttpUrlOrNullHost()
         val httpRequest = Request.Builder()
             .url(provider.baseUrl.trimBase() + "/chat/completions")
             .header("Authorization", "Bearer ${provider.apiKey}")
             .header("Accept", "text/event-stream")
             .post(body.toString().toRequestBody(JsonMediaType))
+            .cleartextPolicy(host, provider.allowCleartext)
             .build()
 
         when (val result = httpClient.executeChecked { httpRequest }) {
@@ -64,11 +68,12 @@ class OpenAiCompatClient @Inject constructor(
                     val contentType = response.header("Content-Type").orEmpty()
                     if (!contentType.contains("text/event-stream") && !request.stream) {
                         // 非流式 JSON 响应的兜底（部分代理不支持 stream）
-                        val raw = response.body.string()
+                        val raw = response.use { it.body.string() }
                         emitAllNonStream(raw)
                     } else {
                         response.use { resp ->
                             SseParser.stream(resp).collect { event ->
+                                currentCoroutineContext().ensureActive()
                                 if (event.data == "[DONE]") {
                                     emit(StreamEvent.Done(null))
                                     return@collect
@@ -77,6 +82,8 @@ class OpenAiCompatClient @Inject constructor(
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     emit(StreamEvent.Failed(null, mapNetworkError(e)))
                 }
@@ -84,13 +91,14 @@ class OpenAiCompatClient @Inject constructor(
         }
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun kotlinx.coroutines.flow.FlowCollector<StreamEvent>.emitAllNonStream(raw: String) {
+    private suspend fun FlowCollector<StreamEvent>.emitAllNonStream(raw: String) {
         val root = runCatching { JsonLenient.parseToJsonElement(raw).jsonObject }.getOrNull()
         val choice = root?.get("choices").arrayOrNull()?.firstOrNull().objectOrNull()
         val message = choice?.get("message").objectOrNull()
         val content = message?.get("content")?.jsonPrimitive?.contentOrNull
         if (content != null) emit(StreamEvent.ContentDelta(content))
         val reasoning = message?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
+            ?: message?.get("reasoning")?.jsonPrimitive?.contentOrNull
         if (reasoning != null) emit(StreamEvent.ReasoningDelta(reasoning))
         val usage = root?.get("usage").objectOrNull()
         if (usage != null) {
@@ -101,7 +109,7 @@ class OpenAiCompatClient @Inject constructor(
         emit(StreamEvent.Done(choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull))
     }
 
-    private suspend fun kotlinx.coroutines.flow.FlowCollector<StreamEvent>.emitEvent(data: String) {
+    private suspend fun FlowCollector<StreamEvent>.emitEvent(data: String) {
         if (data.isBlank()) return
         val root = runCatching { JsonLenient.parseToJsonElement(data).jsonObject }.getOrNull() ?: return
         val error = root["error"] as? JsonObject
@@ -136,10 +144,12 @@ class OpenAiCompatClient @Inject constructor(
         fetchModels(provider)
 
     private suspend fun fetchModels(provider: ProviderRuntime): RemoteResult<List<String>> {
+        val host = provider.baseUrl.toHttpUrlOrNullHost()
         val request = Request.Builder()
             .url(provider.baseUrl.trimBase() + "/models")
             .header("Authorization", "Bearer ${provider.apiKey}")
             .get()
+            .cleartextPolicy(host, provider.allowCleartext)
             .build()
         // 阻塞的 OkHttp 调用与响应体读取都放到 IO 线程：测试连接从 viewModelScope（主线程）调用。
         return withContext(Dispatchers.IO) {
@@ -194,5 +204,8 @@ class OpenAiCompatClient @Inject constructor(
             }
         }
     }
-
 }
+
+/** 从 Base URL 中取出主机名；解析失败返回空串（此时明文策略不会匹配，安全默认拒绝）。 */
+internal fun String.toHttpUrlOrNullHost(): String =
+    runCatching { toHttpUrl().host }.getOrDefault("")

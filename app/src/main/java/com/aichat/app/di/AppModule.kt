@@ -33,9 +33,15 @@ object AppModule {
 
     @Provides
     @Singleton
+    @ApplicationScope
+    fun provideApplicationScope(): kotlinx.coroutines.CoroutineScope =
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    @Provides
+    @Singleton
     fun provideOkHttpClient(guard: CleartextGuard, @ApplicationContext context: Context): OkHttpClient {
         val client = OkHttpClient.Builder()
-            .addInterceptor(guard)
+            .addNetworkInterceptor(guard)
             .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
@@ -51,6 +57,17 @@ object AppModule {
         Room.databaseBuilder(context, AiChatDatabase::class.java, "aichat.db")
             .addMigrations(*com.aichat.app.data.local.Migrations.all)
             .build()
+
+    @Provides
+    @Singleton
+    @AppSingleton
+    fun provideGenerationManager(): com.aichat.app.domain.chat.ChatGenerationManager =
+        com.aichat.app.domain.chat.ChatGenerationManager()
+
+    @Provides
+    @Singleton
+    fun provideTransactionRunner(db: AiChatDatabase): com.aichat.app.data.local.TransactionRunner =
+        com.aichat.app.data.local.RoomTransactionRunner(db)
 
     @Provides
     fun provideProviderDao(db: AiChatDatabase): ProviderDao = db.providerDao()
@@ -71,6 +88,9 @@ object AppModule {
     fun provideGroupMemberDao(db: AiChatDatabase): com.aichat.app.data.local.GroupMemberDao = db.groupMemberDao()
 
     @Provides
+    fun provideModelConfigDao(db: AiChatDatabase): com.aichat.app.data.local.ModelConfigDao = db.modelConfigDao()
+
+    @Provides
     @Singleton
     fun provideOpenAiCompatApi(client: OpenAiCompatClient): OpenAiCompatApi = client
 
@@ -85,4 +105,31 @@ object AppModule {
     @Provides
     @Singleton
     fun provideAvatarFileChecker(store: com.aichat.app.data.avatar.AvatarStore): com.aichat.app.data.avatar.AvatarFileChecker = store
+
+    @Provides
+    @Singleton
+    fun provideBackupMediaStore(store: com.aichat.app.data.repository.AppFilesBackupMediaStore): com.aichat.app.data.repository.BackupMediaStore = store
+
+    @Provides
+    fun provideGroupRepository(
+        threadDao: ThreadDao,
+        groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
+        friendDao: FriendDao,
+        messageDao: MessageDao,
+        tx: com.aichat.app.data.local.TransactionRunner,
+    ): com.aichat.app.data.repository.GroupRepository =
+        com.aichat.app.data.repository.GroupRepository(threadDao, groupMemberDao, friendDao, messageDao, tx)
+
+    @Provides
+    fun provideFriendRepository(
+        friendDao: FriendDao,
+        threadDao: ThreadDao,
+        messageDao: MessageDao,
+        memoryDao: MemoryDao,
+        avatarStore: com.aichat.app.data.avatar.AvatarStore,
+        groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
+        tx: com.aichat.app.data.local.TransactionRunner,
+        settingsStore: com.aichat.app.data.datastore.SettingsStore,
+    ): com.aichat.app.data.repository.FriendRepository =
+        com.aichat.app.data.repository.FriendRepository(friendDao, threadDao, messageDao, memoryDao, avatarStore, groupMemberDao, tx, settingsStore)
 }

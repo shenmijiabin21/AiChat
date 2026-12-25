@@ -16,4 +16,9 @@ data class MemoryEntity(
     val enabled: Boolean = true,
     val createdAt: Long,
     val updatedAt: Long,
+    /** 重要度 1–5，数值越大越优先被召回。 */
+    val importance: Int = 3,
+    /** 最近一次被注入上下文的时间；用于「最近使用」加权。 */
+    val lastUsedAt: Long? = null,
+    val useCount: Int = 0,
 )

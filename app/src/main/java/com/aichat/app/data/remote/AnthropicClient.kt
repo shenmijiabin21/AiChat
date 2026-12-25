@@ -6,6 +6,7 @@ import com.aichat.app.domain.model.ChatRole
 import com.aichat.app.domain.model.ContentPart
 import com.aichat.app.domain.model.StreamEvent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -45,6 +46,7 @@ class AnthropicClient @Inject constructor(
 
     override fun streamChat(provider: ProviderRuntime, request: ChatRequest): Flow<StreamEvent> = flow {
         val body = buildBody(request)
+        val host = provider.baseUrl.toHttpUrlOrNullHost()
         val httpRequest = Request.Builder()
             .url(apiBase(provider) + "/messages")
             .header("x-api-key", provider.apiKey)
@@ -52,6 +54,7 @@ class AnthropicClient @Inject constructor(
             .header("content-type", "application/json")
             .header("Accept", "text/event-stream")
             .post(body.toString().toRequestBody(JsonMediaType))
+            .cleartextPolicy(host, provider.allowCleartext)
             .build()
 
         when (val result = httpClient.executeChecked { httpRequest }) {
@@ -70,6 +73,7 @@ class AnthropicClient @Inject constructor(
                     var inputTokens = 0
                     response.use { resp ->
                         SseParser.stream(resp).collect { event ->
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             val root = runCatching {
                                 JsonLenient.parseToJsonElement(event.data).jsonObject
                             }.getOrNull() ?: return@collect
@@ -107,6 +111,8 @@ class AnthropicClient @Inject constructor(
                             }
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     emit(StreamEvent.Failed(null, mapNetworkError(e)))
                 }
@@ -139,11 +145,13 @@ class AnthropicClient @Inject constructor(
     override suspend fun testConnection(provider: ProviderRuntime): RemoteResult<List<String>> = fetchModels(provider)
 
     private suspend fun fetchModels(provider: ProviderRuntime): RemoteResult<List<String>> {
+        val host = provider.baseUrl.toHttpUrlOrNullHost()
         val request = Request.Builder()
             .url(apiBase(provider) + "/models?limit=1000")
             .header("x-api-key", provider.apiKey)
             .header("anthropic-version", ANTHROPIC_VERSION)
             .get()
+            .cleartextPolicy(host, provider.allowCleartext)
             .build()
         // 阻塞的 OkHttp 调用与响应体读取都放到 IO 线程：测试连接从 viewModelScope（主线程）调用。
         return withContext(Dispatchers.IO) {

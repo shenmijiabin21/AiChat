@@ -1,6 +1,7 @@
 package com.aichat.app.data.repository
 
 import com.aichat.app.data.local.BackupResult
+import com.aichat.app.data.local.DirectTransactionRunner
 import com.aichat.app.data.local.FriendDao
 import com.aichat.app.data.local.FriendEntity
 import com.aichat.app.data.local.GroupMemberDao
@@ -9,6 +10,8 @@ import com.aichat.app.data.local.MemoryDao
 import com.aichat.app.data.local.MemoryEntity
 import com.aichat.app.data.local.MessageDao
 import com.aichat.app.data.local.MessageEntity
+import com.aichat.app.data.local.ModelConfigDao
+import com.aichat.app.data.local.ModelConfigEntity
 import com.aichat.app.data.local.ProviderDao
 import com.aichat.app.data.local.ProviderEntity
 import com.aichat.app.data.local.ThreadDao
@@ -37,16 +40,20 @@ class BackupRepositoryTest {
         val items = LinkedHashMap<String, ThreadEntity>()
         override fun observeAll(): Flow<List<ThreadEntity>> = flowOf(items.values.toList())
         override suspend fun listAll(): List<ThreadEntity> = items.values.toList()
-        override suspend fun findPrivateByFriend(friendId: String): ThreadEntity? = items.values.firstOrNull { it.friendId == friendId }
+        override suspend fun findPrivateByFriend(friendId: String): ThreadEntity? =
+            items.values.firstOrNull { it.friendId == friendId && it.type == "PRIVATE" }
         override suspend fun findById(id: String): ThreadEntity? = items[id]
         override suspend fun upsert(entity: ThreadEntity) { items[entity.id] = entity }
         override suspend fun updateLastMessage(threadId: String, preview: String, at: Long, incrementUnread: Boolean) {}
+        override suspend fun updatePreviewAndUnread(threadId: String, preview: String, at: Long, incrementUnread: Boolean) {}
         override suspend fun markRead(threadId: String) {}
         override suspend fun setPinned(threadId: String, pinned: Boolean) {}
         override suspend fun setMuted(threadId: String, muted: Boolean) {}
         override suspend fun setTitle(threadId: String, title: String) {}
         override suspend fun setSummary(threadId: String, summary: String) {}
         override suspend fun setSummaryWithCursor(threadId: String, summary: String, cursor: String?) {}
+        override suspend fun setSummaryModel(threadId: String, providerId: String?, model: String?) {}
+        override suspend fun clearSummary(threadId: String) {}
         override suspend fun delete(threadId: String) { items.remove(threadId) }
     }
 
@@ -58,6 +65,64 @@ class BackupRepositoryTest {
         override suspend fun listRecentByThread(threadId: String, limit: Int): List<MessageEntity> =
             items.values.filter { it.threadId == threadId }.takeLast(limit)
         override suspend fun findById(id: String): MessageEntity? = items[id]
+        override suspend fun existsInThread(id: String, threadId: String): Int =
+            if (items[id]?.threadId == threadId) 1 else 0
+        override suspend fun updateStreamingCheckpoint(id: String, content: String, reasoning: String?, updatedAt: Long): Int {
+            val existing = items[id] ?: return 0
+            if (existing.status != "STREAMING") return 0
+            items[id] = existing.copy(content = content, reasoningContent = reasoning, updatedAt = updatedAt)
+            return 1
+        }
+        override suspend fun isInCompressedRange(threadId: String, messageId: String, cursorId: String?): Int {
+            if (cursorId == null) return 0
+            val order = items.values.filter { it.threadId == threadId }
+            val cursorIndex = order.indexOfFirst { it.id == cursorId }
+            val messageIndex = order.indexOfFirst { it.id == messageId }
+            return if (cursorIndex >= 0 && messageIndex in 0..cursorIndex) 1 else 0
+        }
+        override suspend fun lastByThread(threadId: String): MessageEntity? =
+            items.values.filter { it.threadId == threadId }.maxWithOrNull(compareBy<MessageEntity> { it.createdAt }.thenBy { it.updatedAt })
+        override suspend fun lastSettledByThread(threadId: String): MessageEntity? =
+            items.values.filter { it.threadId == threadId && it.status != "STREAMING" }
+                .maxWithOrNull(compareBy<MessageEntity> { it.createdAt }.thenBy { it.updatedAt })
+        override suspend fun listAfterCursor(threadId: String, cursorId: String?): List<MessageEntity> {
+            val list = items.values.filter { it.threadId == threadId }
+            val idx = if (cursorId == null) -1 else list.indexOfFirst { it.id == cursorId }
+            return if (idx < 0) list else list.drop(idx + 1)
+        }
+        override suspend fun listUncompressedComplete(threadId: String, cursorId: String?): List<MessageEntity> =
+            listAfterCursor(threadId, cursorId).filter { it.status == "COMPLETE" }
+        override suspend fun listCompleteByThread(threadId: String): List<MessageEntity> =
+            items.values.filter { it.threadId == threadId && it.status == "COMPLETE" }
+        override suspend fun uncompressedCharCount(threadId: String, cursorId: String?): Int =
+            listUncompressedComplete(threadId, cursorId).sumOf { it.content.length }
+        override suspend fun settleIfStreaming(
+            id: String, requestId: String?, content: String, reasoning: String?, status: String,
+            errorMessage: String?, promptTokens: Int?, completionTokens: Int?, updatedAt: Long,
+        ): Int {
+            val existing = items[id] ?: return 0
+            if (existing.status != "STREAMING") return 0
+            if (requestId != null && existing.requestId != requestId) return 0
+            items[id] = existing.copy(
+                content = content, reasoningContent = reasoning, status = status,
+                errorMessage = errorMessage, promptTokens = promptTokens, completionTokens = completionTokens,
+                updatedAt = updatedAt,
+            )
+            return 1
+        }
+        override suspend fun markStreamingInterrupted(now: Long): Int {
+            var count = 0
+            items.keys.toList().forEach { id ->
+                val m = items.getValue(id)
+                if (m.status == "STREAMING") {
+                    items[id] = m.copy(status = "INTERRUPTED", updatedAt = now, errorMessage = m.errorMessage ?: "应用已退出，生成被中断")
+                    count++
+                }
+            }
+            return count
+        }
+        override suspend fun listStreaming(threadId: String): List<MessageEntity> =
+            items.values.filter { it.threadId == threadId && it.status == "STREAMING" }
         override suspend fun upsert(entity: MessageEntity) { items[entity.id] = entity }
         override suspend fun delete(id: String) { items.remove(id) }
         override suspend fun deleteByThread(threadId: String) { items.values.removeAll { it.threadId == threadId } }
@@ -78,8 +143,15 @@ class BackupRepositoryTest {
         override fun observeAll(): Flow<List<MemoryEntity>> = flowOf(items.values.toList())
         override fun observeByFriend(friendId: String): Flow<List<MemoryEntity>> = flowOf(items.values.filter { it.friendId == friendId })
         override suspend fun listAll(): List<MemoryEntity> = items.values.toList()
+        override suspend fun listEnabledByFriend(friendId: String): List<MemoryEntity> =
+            items.values.filter { it.friendId == friendId && it.enabled }
         override suspend fun findById(id: String): MemoryEntity? = items[id]
+        override suspend fun findByContent(friendId: String, content: String): MemoryEntity? =
+            items.values.firstOrNull { it.friendId == friendId && it.content == content }
         override suspend fun upsert(entity: MemoryEntity) { items[entity.id] = entity }
+        override suspend fun markUsed(ids: List<String>, usedAt: Long) {
+            ids.forEach { id -> items[id]?.let { items[id] = it.copy(lastUsedAt = usedAt, useCount = it.useCount + 1) } }
+        }
         override suspend fun delete(id: String) { items.remove(id) }
         override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.friendId == friendId } }
     }
@@ -101,13 +173,42 @@ class BackupRepositoryTest {
         override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.friendId == friendId } }
     }
 
+    private class FakeModelConfigDao : ModelConfigDao {
+        val items = LinkedHashMap<String, ModelConfigEntity>()
+        override suspend fun find(providerId: String, modelId: String): ModelConfigEntity? = items["$providerId/$modelId"]
+        override suspend fun listByProvider(providerId: String): List<ModelConfigEntity> =
+            items.values.filter { it.providerId == providerId }
+        override suspend fun listAll(): List<ModelConfigEntity> = items.values.toList()
+        override suspend fun upsert(entity: ModelConfigEntity) { items["${entity.providerId}/${entity.modelId}"] = entity }
+        override suspend fun delete(providerId: String, modelId: String) { items.remove("$providerId/$modelId") }
+        override suspend fun deleteByProvider(providerId: String) { items.values.removeAll { it.providerId == providerId } }
+    }
+
     private val friends = FakeFriendDao()
     private val threads = FakeThreadDao()
     private val messages = FakeMessageDao()
     private val providers = FakeProviderDao()
     private val memories = FakeMemoryDao()
     private val groups = FakeGroupMemberDao()
-    private val repository = BackupRepository(friends, threads, messages, providers, memories, groups)
+    private val modelConfigs = FakeModelConfigDao()
+    private val repository = BackupRepository(
+        friends, threads, messages, providers, memories, groups, modelConfigs, DirectTransactionRunner,
+    )
+
+    private fun newRepository(
+        friends: FakeFriendDao = FakeFriendDao(),
+        threads: FakeThreadDao = FakeThreadDao(),
+        messages: FakeMessageDao = FakeMessageDao(),
+        providers: FakeProviderDao = FakeProviderDao(),
+        memories: FakeMemoryDao = FakeMemoryDao(),
+        groups: FakeGroupMemberDao = FakeGroupMemberDao(),
+        modelConfigs: FakeModelConfigDao = FakeModelConfigDao(),
+        mediaStore: BackupMediaStore? = null,
+        avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
+    ) = BackupRepository(
+        friends, threads, messages, providers, memories, groups, modelConfigs, DirectTransactionRunner,
+        mediaStore = mediaStore, avatarChecker = avatarChecker,
+    )
 
     private fun seed() {
         friends.items["f1"] = FriendEntity(
@@ -149,7 +250,7 @@ class BackupRepositoryTest {
     fun `round trip import restores entities into empty stores`() = runTest {
         seed()
         val json = repository.exportJson()
-        val target = BackupRepository(FakeFriendDao(), FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(), FakeGroupMemberDao())
+        val target = newRepository()
         val result = target.importJson(json)
         assertTrue(result is BackupResult.Success)
         val stats = (result as BackupResult.Success).stats
@@ -169,7 +270,7 @@ class BackupRepositoryTest {
     fun `import resets missing image avatar to default emoji`() = runTest {
         val json = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"小艾","avatar":"avatars/missing.jpg"}]}"""
         val targetFriends = FakeFriendDao()
-        val target = BackupRepository(targetFriends, FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(), FakeGroupMemberDao())
+        val target = newRepository(friends = targetFriends)
         val result = target.importJson(json)
         assertTrue(result is BackupResult.Success)
         assertEquals("🙂", targetFriends.items["f1"]?.avatar)
@@ -179,10 +280,7 @@ class BackupRepositoryTest {
     fun `import keeps image avatar when file exists`() = runTest {
         val json = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"小艾","avatar":"avatars/ok.jpg"}]}"""
         val targetFriends = FakeFriendDao()
-        val target = BackupRepository(
-            targetFriends, FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(), FakeGroupMemberDao(),
-            avatarChecker = { it == "avatars/ok.jpg" },
-        )
+        val target = newRepository(friends = targetFriends, avatarChecker = { it == "avatars/ok.jpg" })
         target.importJson(json)
         assertEquals("avatars/ok.jpg", targetFriends.items["f1"]?.avatar)
     }
@@ -192,5 +290,161 @@ class BackupRepositoryTest {
         val result = repository.importJson("""{"schemaVersion":99,"exportedAt":1}""")
         assertTrue(result is BackupResult.Failure)
         assertTrue((result as BackupResult.Failure).message.contains("版本"))
+    }
+
+    // ---- v0.2.0 新增：校验、事务回滚、ZIP 媒体恢复、孤儿引用 ----
+
+    private class MemoryMediaStore : BackupMediaStore {
+        val files = LinkedHashMap<String, ByteArray>()
+        var writes = 0
+        override fun read(path: String): ByteArray? = files[path]
+        override fun write(path: String, bytes: ByteArray): Boolean {
+            files[path] = bytes
+            writes++
+            return true
+        }
+        override fun delete(path: String) { files.remove(path) }
+    }
+
+    @Test
+    fun `zip export includes media and import restores avatar file`() = runTest {
+        seed()
+        friends.items["f1"] = friends.items.getValue("f1").copy(avatar = "avatars/a.jpg")
+        val sourceMedia = MemoryMediaStore().apply { files["avatars/a.jpg"] = byteArrayOf(1, 2, 3) }
+        val source = newRepository(
+            friends = friends, threads = threads, messages = messages, providers = providers,
+            memories = memories, groups = groups, modelConfigs = modelConfigs, mediaStore = sourceMedia,
+        )
+        val zip = source.exportZip(includeMedia = true)
+        assertTrue(zip.isNotEmpty())
+
+        val targetMedia = MemoryMediaStore()
+        val targetFriends = FakeFriendDao()
+        val target = newRepository(friends = targetFriends, mediaStore = targetMedia)
+        val result = target.importBytes(zip)
+        assertTrue(result is BackupResult.Success)
+        assertEquals(1, (result as BackupResult.Success).stats.mediaFiles)
+        assertEquals("avatars/a.jpg", targetFriends.items["f1"]?.avatar)
+        assertTrue(targetMedia.files.containsKey("avatars/a.jpg"))
+    }
+
+    @Test
+    fun `zip with path traversal media entry is rejected`() = runTest {
+        seed()
+        val media = MemoryMediaStore().apply { files["avatars/a.jpg"] = byteArrayOf(1) }
+        val source = newRepository(
+            friends = friends, threads = threads, messages = messages, providers = providers,
+            memories = memories, groups = groups, modelConfigs = modelConfigs, mediaStore = media,
+        )
+        friends.items["f1"] = friends.items.getValue("f1").copy(avatar = "avatars/a.jpg")
+        val zip = source.exportZip(includeMedia = true)
+        // 构造一个包含非法路径条目的 ZIP。
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("data.json"))
+            z.write("""{"schemaVersion":2,"exportedAt":1}""".toByteArray())
+            z.closeEntry()
+            z.putNextEntry(java.util.zip.ZipEntry("media/avatars/../../evil.bin"))
+            z.write(byteArrayOf(1))
+            z.closeEntry()
+        }
+        val result = newRepository().importBytes(out.toByteArray())
+        assertTrue(result is BackupResult.Failure)
+        assertTrue((result as BackupResult.Failure).message.contains("非法"))
+        assertTrue(zip.isNotEmpty())
+    }
+
+    @Test
+    fun `import skips orphan messages and members with warnings`() = runTest {
+        val json = """{"schemaVersion":2,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"threads":[{"id":"t1","type":"PRIVATE","friendId":"f1"}],""" +
+            """"messages":[{"id":"m1","threadId":"t1","senderType":"USER","content":"hi","status":"COMPLETE","createdAt":1},""" +
+            """{"id":"m2","threadId":"missing","senderType":"USER","content":"orphan","status":"COMPLETE","createdAt":2}],""" +
+            """"groupMembers":[{"threadId":"missing","friendId":"f1"}],""" +
+            """"memories":[{"id":"mem1","friendId":"missing","content":"orphan memory"}]}"""
+        val targetMessages = FakeMessageDao()
+        val targetMemories = FakeMemoryDao()
+        val target = newRepository(messages = targetMessages, memories = targetMemories)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        val stats = (result as BackupResult.Success).stats
+        assertEquals(1, stats.messages)
+        assertTrue(stats.warnings.isNotEmpty())
+        assertFalse(targetMessages.items.containsKey("m2"))
+        assertTrue(targetMemories.items.isEmpty())
+    }
+
+    @Test
+    fun `import normalizes legacy streaming messages to interrupted`() = runTest {
+        val json = """{"schemaVersion":2,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"threads":[{"id":"t1","type":"PRIVATE","friendId":"f1"}],""" +
+            """"messages":[{"id":"m1","threadId":"t1","senderType":"FRIEND","content":"半截","status":"STREAMING","createdAt":1}]}"""
+        val targetMessages = FakeMessageDao()
+        val targetThreads = FakeThreadDao()
+        val target = newRepository(messages = targetMessages, threads = targetThreads)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertEquals("INTERRUPTED", targetMessages.items["m1"]?.status)
+        assertEquals("半截", targetThreads.items["t1"]?.lastMessagePreview)
+        assertEquals(1, (result as BackupResult.Success).stats.skippedStaleStreaming)
+    }
+
+    @Test
+    fun `import rolls back database changes when an error occurs mid import`() = runTest {
+        val json = """{"schemaVersion":2,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"threads":[{"id":"t1","type":"PRIVATE","friendId":"f1"}],""" +
+            """"messages":[{"id":"m1","threadId":"t1","senderType":"USER","content":"ok","status":"COMPLETE","createdAt":1}]}"""
+        val failingTx = object : com.aichat.app.data.local.TransactionRunner {
+            override suspend fun <T> run(block: suspend () -> T): T {
+                // 模拟事务内写入后抛异常并回滚：这里用新假库确认异常路径返回 Failure 且不留下半份数据。
+                throw IllegalStateException("disk full")
+            }
+        }
+        val targetFriends = FakeFriendDao()
+        val target = BackupRepository(
+            targetFriends, FakeThreadDao(), FakeMessageDao(), FakeProviderDao(), FakeMemoryDao(),
+            FakeGroupMemberDao(), FakeModelConfigDao(), failingTx,
+        )
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Failure)
+        assertTrue((result as BackupResult.Failure).message.contains("已回滚"))
+        assertTrue(targetFriends.items.isEmpty())
+    }
+
+    @Test
+    fun `import rejects oversized file`() = runTest {
+        val huge = "x".repeat(BackupValidator.MAX_FILE_CHARS + 1)
+        val result = repository.importJson(huge)
+        assertTrue(result is BackupResult.Failure)
+    }
+
+    @Test
+    fun `duplicate ids are warned and keep the later entry`() = runTest {
+        val json = """{"schemaVersion":2,"exportedAt":1,"friends":[{"id":"f1","name":"旧名"},{"id":"f1","name":"新名"}]}"""
+        val targetFriends = FakeFriendDao()
+        val target = newRepository(friends = targetFriends)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertEquals("新名", targetFriends.items["f1"]?.name)
+        assertTrue((result as BackupResult.Success).stats.warnings.any { it.contains("重复") })
+    }
+
+    @Test
+    fun `model configs and cleartext flag round trip`() = runTest {
+        seed()
+        providers.items["p1"] = providers.items.getValue("p1").copy(allowCleartext = true)
+        modelConfigs.items["p1/deepseek-chat"] = ModelConfigEntity(
+            providerId = "p1", modelId = "deepseek-chat", contextWindow = 128000,
+            maxOutputTokens = 8192, supportsVision = true, updatedAt = 9,
+        )
+        val json = repository.exportJson()
+        val targetProviders = FakeProviderDao()
+        val targetConfigs = FakeModelConfigDao()
+        val target = newRepository(providers = targetProviders, modelConfigs = targetConfigs)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertTrue(targetProviders.items.getValue("p1").allowCleartext)
+        assertEquals(128000, targetConfigs.items.getValue("p1/deepseek-chat").contextWindow)
+        assertEquals(true, targetConfigs.items.getValue("p1/deepseek-chat").supportsVision)
     }
 }

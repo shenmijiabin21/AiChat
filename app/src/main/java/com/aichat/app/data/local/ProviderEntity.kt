@@ -14,4 +14,6 @@ data class ProviderEntity(
     val isEnabled: Boolean = true,
     val createdAt: Long,
     val updatedAt: Long,
+    /** 该渠道显式允许明文 HTTP；默认只允许 HTTPS。开启后仅放行该渠道 Base URL 的主机。 */
+    val allowCleartext: Boolean = false,
 )

@@ -17,48 +17,50 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aichat.app.data.datastore.AppSettings
+import java.io.File
 
-// 调色板与 Glass.kt 中的玻璃令牌保持一致：青色主色 + 玻璃表面。
+// 调色板与 Glass.kt 中的玻璃令牌保持一致：蓝紫主色 + 玻璃表面。
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF0D9488),
+    primary = Color(0xFF3B6CF6),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFB2F5EA),
-    onPrimaryContainer = Color(0xFF0B3B36),
-    secondary = Color(0xFF4B6470),
+    primaryContainer = Color(0xFFDCE5FF),
+    onPrimaryContainer = Color(0xFF14235C),
+    secondary = Color(0xFF5B6788),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD9F0EC),
-    onSecondaryContainer = Color(0xFF123B36),
-    background = Color(0xFFF0F6F6),
-    onBackground = Color(0xFF0F2A2A),
+    secondaryContainer = Color(0xFFE3E8FF),
+    onSecondaryContainer = Color(0xFF1B2450),
+    background = Color(0xFFEDF1FF),
+    onBackground = Color(0xFF141A33),
     surface = Color.White,
-    onSurface = Color(0xFF0F2A2A),
-    surfaceVariant = Color(0xFFE6F0EF),
-    onSurfaceVariant = Color(0xFF4B6470),
-    surfaceContainer = Color(0xFFF4F9F9),
-    outline = Color(0xFFB9CBC9),
-    outlineVariant = Color(0xFFD5E3E1),
-    error = Color(0xFFDC2626),
+    onSurface = Color(0xFF141A33),
+    surfaceVariant = Color(0xFFE6EAFF),
+    onSurfaceVariant = Color(0xFF5B6788),
+    surfaceContainer = Color(0xFFF2F4FF),
+    outline = Color(0xFFB7BFE0),
+    outlineVariant = Color(0xFFD5DAF5),
+    error = Color(0xFFE5484D),
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF2DD4BF),
-    onPrimary = Color(0xFF042F2E),
-    primaryContainer = Color(0xFF115E59),
-    onPrimaryContainer = Color(0xFFCCFBF1),
-    secondary = Color(0xFF9DB2C2),
-    onSecondary = Color(0xFF0F172A),
-    secondaryContainer = Color(0xFF26374A),
-    onSecondaryContainer = Color(0xFFE2E8F0),
-    background = Color(0xFF0A1220),
-    onBackground = Color(0xFFE8F1F5),
-    surface = Color(0xFF162232),
-    onSurface = Color(0xFFE8F1F5),
-    surfaceVariant = Color(0xFF1E2D40),
-    onSurfaceVariant = Color(0xFF9DB2C2),
-    surfaceContainer = Color(0xFF13202F),
-    outline = Color(0xFF3A4E63),
-    outlineVariant = Color(0xFF2A3B4E),
-    error = Color(0xFFF87171),
+    primary = Color(0xFF6C8CFF),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF2A3C8C),
+    onPrimaryContainer = Color(0xFFDCE4FF),
+    secondary = Color(0xFF9FB0D4),
+    onSecondary = Color(0xFF0B1230),
+    secondaryContainer = Color(0xFF253158),
+    onSecondaryContainer = Color(0xFFE2E8FF),
+    background = Color(0xFF070C1E),
+    onBackground = Color(0xFFF2F5FF),
+    surface = Color(0xFF141D3C),
+    onSurface = Color(0xFFF2F5FF),
+    surfaceVariant = Color(0xFF202B52),
+    onSurfaceVariant = Color(0xFF9FB0D4),
+    surfaceContainer = Color(0xFF101838),
+    outline = Color(0xFF3C4A78),
+    outlineVariant = Color(0xFF2A3560),
+    error = Color(0xFFFF7B81),
 )
 
 private val GlassTypography = Typography(
@@ -85,13 +87,24 @@ private val GlassShapes = Shapes(
 fun AiChatTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     fontScale: Float = 1f,
+    glassOpacity: Float = AppSettings.DEFAULT_GLASS_OPACITY,
+    glassBlur: Float = AppSettings.DEFAULT_GLASS_BLUR,
+    backdropImage: File? = null,
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     val scaledDensity = remember(density, fontScale) {
         Density(density.density, density.fontScale * fontScale.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE))
     }
-    val glass = if (darkTheme) DarkGlassStyle else LightGlassStyle
+    val glass = remember(darkTheme, glassOpacity, glassBlur, backdropImage) {
+        glassStyleFor(
+            dark = darkTheme,
+            opacity = glassOpacity,
+            blur = glassBlur,
+            backdropImage = backdropImage,
+            defaultOpacity = AppSettings.DEFAULT_GLASS_OPACITY,
+        )
+    }
     CompositionLocalProvider(
         LocalDensity provides scaledDensity,
         LocalGlassStyle provides glass,

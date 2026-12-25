@@ -6,6 +6,8 @@ import com.aichat.app.domain.model.ChatRole
 import com.aichat.app.domain.model.ContentPart
 import com.aichat.app.domain.model.Friend
 import com.aichat.app.domain.model.MessageSender
+import com.aichat.app.domain.model.MessageStatus
+import com.aichat.app.domain.model.isUsableForContext
 
 /**
  * 群聊上下文组装（为成员 [speaker] 生成一条回复）：
@@ -28,6 +30,8 @@ object GroupPromptBuilder {
         languageHint: String? = null,
         budgetTokens: Int = ContextBuilder.DEFAULT_BUDGET_TOKENS,
         maxMessages: Int = PromptBuilder.DEFAULT_MAX_HISTORY_MESSAGES,
+        summaryCursorId: String? = null,
+        includeStopped: Boolean = false,
     ): ContextResult {
         val displayName = userName?.takeIf { it.isNotBlank() } ?: "用户"
         val friendsById = members.associateBy { it.id }
@@ -54,7 +58,8 @@ object GroupPromptBuilder {
         var remaining = budgetTokens - TokenEstimator.estimate(systemMessage) - TokenEstimator.estimate(turnPrompt)
 
         val usable = history
-            .filter { it.status == "COMPLETE" || it.status == "STOPPED" }
+            .filter { MessageStatus.fromName(it.status).isUsableForContext(includeStopped) }
+            .let { SummaryPlanner.afterCursor(it, summaryCursorId) { entity -> entity.id } }
             .takeLast(maxMessages)
 
         // 从最新往旧累加预算，之后合并相邻同角色消息。

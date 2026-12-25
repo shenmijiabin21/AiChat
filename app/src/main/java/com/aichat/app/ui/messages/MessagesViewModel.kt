@@ -2,6 +2,7 @@ package com.aichat.app.ui.messages
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aichat.app.data.local.BuiltinFriends
 import com.aichat.app.data.local.GroupMemberDao
 import com.aichat.app.data.repository.ChatRepository
 import com.aichat.app.data.repository.FriendRepository
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -41,6 +43,7 @@ class MessagesViewModel @Inject constructor(
     private val groupMemberDao: GroupMemberDao,
     private val maintenanceRepository: MaintenanceRepository,
     private val memoryRepository: MemoryRepository,
+    private val settingsStore: com.aichat.app.data.datastore.SettingsStore,
 ) : ViewModel() {
 
     val items: StateFlow<List<ThreadItem>> =
@@ -50,6 +53,19 @@ class MessagesViewModel @Inject constructor(
                 ThreadItem(thread, thread.friendId?.let(byId::get))
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 推荐 AI 伙伴：按内置预设顺序展示；预设被删或改名后按好友当前资料展示，未被删除的其它好友补在后面。 */
+    val partners: StateFlow<List<Friend>> = friendRepository.friends
+        .map { friends ->
+            val byId = friends.associateBy { it.id }
+            val presetOrdered = BuiltinFriends.presets.mapNotNull { byId[it.id] }
+            val presetIds = BuiltinFriends.presets.map { it.id }.toSet()
+            (presetOrdered + friends.filter { it.id !in presetIds }).take(MAX_PARTNERS)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val userSettings: StateFlow<com.aichat.app.data.datastore.AppSettings> = settingsStore.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.aichat.app.data.datastore.AppSettings())
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -63,8 +79,24 @@ class MessagesViewModel @Inject constructor(
     fun setMuted(threadId: String, muted: Boolean) = viewModelScope.launch { chatRepository.setMuted(threadId, muted) }
 
     /**
-     * 删除聊天记录：私聊把历史提炼为长期记忆（归属该好友），再清空消息；群聊直接清空。
-     * 记忆生成失败不影响删除，但会在提示里说明。
+     * 仅删除聊天记录：不发起任何模型请求（对应删除对话框的「仅删除」选项）。
+     * 群聊与私聊都只清空消息、置空预览与摘要。
+     */
+    fun clearThreadOnly(threadId: String) {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            _message.value = null
+            val thread = chatRepository.thread(threadId)
+            chatRepository.clearThread(threadId)
+            _busy.value = false
+            _message.value = if (thread?.type == ThreadType.GROUP) "已清空群聊记录" else "已删除聊天记录（未生成记忆）"
+        }
+    }
+
+    /**
+     * 明确授权先提炼记忆再删除（对应删除对话框的「先提炼再删除」选项）：
+     * 先调用模型把历史提炼为长期记忆归属该好友，成功后再清空消息；提炼失败时保留记录并报告。
      */
     fun clearThreadWithMemory(threadId: String) {
         if (_busy.value) return
@@ -75,18 +107,25 @@ class MessagesViewModel @Inject constructor(
             if (thread?.type == ThreadType.GROUP) {
                 chatRepository.clearThread(threadId)
                 _busy.value = false
-                _message.value = "已清空群聊记录"
+                _message.value = "已清空群聊记录（群聊不提炼记忆）"
                 return@launch
             }
-            val memoriesCreated = runCatching {
+            val extracted = runCatching {
                 maintenanceRepository.extractMemoriesFromThread(threadId, MemorySource.DELETED_CHAT)
-            }.getOrElse { 0 }
+            }
+            val memoriesCreated = extracted.getOrNull()
+            if (memoriesCreated == null) {
+                // 模型调用失败：不删除记录，避免用户以为记忆已保存却两者皆失。
+                _busy.value = false
+                _message.value = "记忆提炼失败（模型调用异常），聊天记录未删除"
+                return@launch
+            }
             chatRepository.clearThread(threadId)
             _busy.value = false
             _message.value = if (memoriesCreated > 0) {
                 "已删除聊天记录，并生成 $memoriesCreated 条记忆（可在好友资料 → 记忆 中管理）"
             } else {
-                "已删除聊天记录（没有可提炼的新记忆）"
+                "已删除聊天记录（模型未提炼出新记忆）"
             }
         }
     }
@@ -120,4 +159,8 @@ class MessagesViewModel @Inject constructor(
 
     /** 群聊成员（展示用，按需加载）。 */
     suspend fun loadMembers(threadId: String): List<Friend> = groupRepository.members(threadId)
+
+    private companion object {
+        const val MAX_PARTNERS = 6
+    }
 }

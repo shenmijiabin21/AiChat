@@ -5,6 +5,7 @@ import kotlinx.serialization.Serializable
 /**
  * 备份文件格式（JSON）。故意不包含 API Key——密钥只存在 Keystore 加密的 DataStore 中，
  * 导出/导入后需要用户重新填写。schemaVersion 用于未来兼容迁移。
+ * v2 增加：ModelConfig、Provider 明文授权、消息 requestId、记忆重要度、会话摘要模型、设置快照。
  */
 @Serializable
 data class BackupFile(
@@ -16,11 +17,37 @@ data class BackupFile(
     val memories: List<BackupMemory> = emptyList(),
     val groupMembers: List<BackupGroupMember> = emptyList(),
     val providers: List<BackupProvider> = emptyList(),
+    val modelConfigs: List<BackupModelConfig> = emptyList(),
+    val settings: BackupSettings? = null,
 ) {
     companion object {
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
     }
 }
+
+@Serializable
+data class BackupSettings(
+    val userName: String = "",
+    val userAvatar: String = "",
+    val chatBackground: String = "",
+    val themeMode: String = "SYSTEM",
+    val fontSizeScale: Float = 1f,
+    val glassOpacity: Float = 0.6f,
+    val glassBlur: Float = 14f,
+)
+
+@Serializable
+data class BackupModelConfig(
+    val providerId: String,
+    val modelId: String,
+    val contextWindow: Int? = null,
+    val maxOutputTokens: Int? = null,
+    val supportsVision: Boolean? = null,
+    val supportsReasoning: Boolean? = null,
+    val supportsTools: Boolean? = null,
+    val supportsStreaming: Boolean? = null,
+    val updatedAt: Long = 0,
+)
 
 @Serializable
 data class BackupGroupMember(
@@ -38,6 +65,9 @@ data class BackupMemory(
     val enabled: Boolean = true,
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    val importance: Int = 3,
+    val lastUsedAt: Long? = null,
+    val useCount: Int = 0,
 )
 
 @Serializable
@@ -70,6 +100,8 @@ data class BackupThread(
     val summary: String? = null,
     val compressedUpToMessageId: String? = null,
     val createdAt: Long = 0,
+    val summaryProviderId: String? = null,
+    val summaryModel: String? = null,
 )
 
 @Serializable
@@ -87,6 +119,8 @@ data class BackupMessage(
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
     val createdAt: Long = 0,
+    val requestId: String? = null,
+    val updatedAt: Long = 0,
 )
 
 @Serializable
@@ -100,6 +134,7 @@ data class BackupProvider(
     val isEnabled: Boolean = true,
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    val allowCleartext: Boolean = false,
 )
 
 sealed interface BackupResult {
@@ -113,4 +148,9 @@ data class BackupStats(
     val messages: Int = 0,
     val providers: Int = 0,
     val memories: Int = 0,
+    val modelConfigs: Int = 0,
+    val mediaFiles: Int = 0,
+    val skippedStaleStreaming: Int = 0,
+    val overwritten: Int = 0,
+    val warnings: List<String> = emptyList(),
 )

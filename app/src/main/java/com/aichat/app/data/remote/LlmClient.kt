@@ -21,4 +21,6 @@ data class ProviderRuntime(
     val baseUrl: String,
     val apiKey: String,
     val defaultHeaders: Map<String, String> = emptyMap(),
+    /** 该渠道是否显式允许明文 HTTP；只放行该渠道 Base URL 的主机。 */
+    val allowCleartext: Boolean = false,
 )

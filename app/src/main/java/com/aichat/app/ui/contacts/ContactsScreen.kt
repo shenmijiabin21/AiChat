@@ -71,7 +71,7 @@ fun ContactsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("AI 好友", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = style.textPrimary)
+                Text("AI 伙伴", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = style.textPrimary, letterSpacing = 1.sp)
                 Text(
                     "${friends.size} 位好友 · 点击好友开始聊天",
                     style = MaterialTheme.typography.labelMedium,

@@ -1,5 +1,8 @@
 package com.aichat.app.ui.me
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -19,45 +23,43 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.WbSunny
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.aichat.app.BuildConfig
-import com.aichat.app.R
 import com.aichat.app.data.datastore.AppSettings
-import com.aichat.app.data.datastore.ThemeMode
 import com.aichat.app.ui.GlassTabBarSpace
+import com.aichat.app.ui.components.UserAvatar
 import com.aichat.app.ui.theme.LocalGlassStyle
-import com.aichat.app.ui.theme.MAX_FONT_SCALE
-import com.aichat.app.ui.theme.MIN_FONT_SCALE
 import com.aichat.app.ui.theme.glass
-import kotlin.math.roundToInt
 
 @Composable
 fun MeScreen(
@@ -66,159 +68,139 @@ fun MeScreen(
     onExport: () -> Unit,
     onImport: () -> Unit,
     importMessage: String?,
+    onExportJson: (() -> Unit)? = null,
+    importBusy: Boolean = false,
+    onOpenAppearance: () -> Unit = {},
+    onOpenAi: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val userNameDraft by viewModel.userNameDraft.collectAsState()
-    val fontScaleDraft by viewModel.fontScaleDraft.collectAsState()
     val style = LocalGlassStyle.current
-    val shownName = (userNameDraft ?: settings.userName).ifBlank { "我" }
-    val shownScale = fontScaleDraft ?: settings.fontSizeScale
+    val shownName = (userNameDraft ?: settings.userName).ifBlank { "林知夏" }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showNicknameDialog by remember { mutableStateOf(false) }
+
+    val pickAvatar = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) viewModel.pickUserAvatar(uri) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding(),
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding(),
     ) {
-        // 页头
+        // 顶部栏：大标题 + 设置按钮
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 18.dp, top = 12.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Text(
+                text = "我的",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                color = style.textPrimary,
+                letterSpacing = 1.sp,
+                modifier = Modifier.weight(1f),
+            )
+            com.aichat.app.ui.GlassIconButton(
+                onClick = { showSettingsSheet = true },
+                icon = Icons.Filled.Settings,
+                contentDescription = "设置",
+                tint = style.textPrimary,
+            )
+        }
+
+        // 个人信息区
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showNicknameDialog = true }
+                .padding(horizontal = 22.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box {
+                UserAvatar(
+                    name = shownName,
+                    avatar = settings.userAvatar,
+                    size = 86.dp,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { pickAvatar.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                )
+            }
+            Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text("我", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = style.textPrimary)
-                Text("个性化与数据", style = MaterialTheme.typography.labelMedium, color = style.textSecondary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = shownName,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = style.textPrimary,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "编辑昵称",
+                        tint = style.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(
+                    text = "与 AI 伙伴一起，探索更多可能",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = style.textSecondary,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
             }
         }
 
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 个人资料卡
-            Column(
-                modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp), elevation = 10.dp).padding(16.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier.size(56.dp).background(style.accent, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(shownName.take(1), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(shownName, style = MaterialTheme.typography.titleLarge, color = style.textPrimary)
-                        Text("你在 {{user}} 里的称呼", style = MaterialTheme.typography.labelMedium, color = style.textSecondary)
-                    }
-                }
-                Spacer(Modifier.size(12.dp))
-                OutlinedTextField(
-                    value = userNameDraft ?: settings.userName,
-                    onValueChange = viewModel::setUserName,
-                    placeholder = { Text("留空则为「用户」") },
-                    label = { Text("我的昵称") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = glassFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            // 模型渠道
-            Column(
-                modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp), elevation = 10.dp),
-            ) {
-                GlassRow(
-                    icon = Icons.Filled.Hub,
-                    title = stringResource(R.string.providers_title),
-                    subtitle = "OpenAI 兼容 / Anthropic",
-                    onClick = onProviderClick,
-                )
-            }
-
-            // 外观
-            Column(
-                modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp), elevation = 10.dp),
-            ) {
-                GlassRow(
-                    icon = Icons.Filled.WbSunny,
-                    title = "深色模式",
-                    subtitle = settings.themeMode.label,
-                    onClick = {
-                        val next = when (settings.themeMode) {
-                            ThemeMode.SYSTEM -> ThemeMode.LIGHT
-                            ThemeMode.LIGHT -> ThemeMode.DARK
-                            ThemeMode.DARK -> ThemeMode.SYSTEM
-                        }
-                        viewModel.setThemeMode(next)
-                    },
-                )
-                GlassDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlassIcon(Icons.Filled.TextFields)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("字体大小", style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
-                        Slider(
-                            value = shownScale,
-                            onValueChange = { viewModel.setFontSizeScale(it) },
-                            valueRange = MIN_FONT_SCALE..MAX_FONT_SCALE,
-                            steps = 8,
-                            colors = SliderDefaults.colors(
-                                thumbColor = style.accent,
-                                activeTrackColor = style.accent,
-                                inactiveTrackColor = style.textSecondary.copy(alpha = 0.25f),
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Text(
-                        "${(shownScale * 100).roundToInt()}%",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = style.textSecondary,
-                    )
-                }
-                GlassDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlassIcon(Icons.Filled.Language)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("允许本地 HTTP", style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
-                        Text("仅用于本机 Ollama 等 http:// 地址", style = MaterialTheme.typography.labelMedium, color = style.textSecondary)
-                    }
-                    Switch(
-                        checked = settings.allowCleartextLocal,
-                        onCheckedChange = { viewModel.setAllowCleartextLocal(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = style.accent,
-                        ),
-                    )
-                }
-            }
-
-            // 数据
-            Column(
-                modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(28.dp), elevation = 10.dp),
-            ) {
-                GlassRow(
-                    icon = Icons.Filled.CloudUpload,
-                    title = "导出数据",
-                    subtitle = "好友、会话与消息导出为 JSON（不含 API Key）",
-                    onClick = onExport,
-                )
-                GlassDivider()
-                GlassRow(
-                    icon = Icons.Filled.CloudDownload,
-                    title = "导入数据",
-                    subtitle = "合并导入：同 id 的好友/会话会覆盖本地同条目，其余数据保留",
-                    onClick = onImport,
-                )
-            }
+            // 我的 AI
+            MeCard(
+                icon = Icons.Filled.AutoAwesome,
+                title = "我的 AI",
+                subtitle = "管理我的 AI 伙伴，创建专属角色",
+                onClick = onOpenAi,
+                accentTint = style.accent2,
+            )
+            // 模型设置
+            MeCard(
+                icon = Icons.Filled.Memory,
+                title = "模型设置",
+                subtitle = "选择与配置对话使用的 AI 模型",
+                onClick = onProviderClick,
+                accentTint = style.accent,
+            )
+            // 主题与外观
+            MeCard(
+                icon = Icons.Filled.Palette,
+                title = "主题与外观",
+                subtitle = "更换主题、调整强调色与界面效果",
+                onClick = onOpenAppearance,
+                accentTint = Color(0xFF7C9BFF),
+            )
+            // 聊天记录
+            MeCard(
+                icon = Icons.Filled.History,
+                title = "聊天记录",
+                subtitle = "查看、搜索与管理历史对话",
+                onClick = onOpenHistory,
+                accentTint = Color(0xFF9A7BFF),
+            )
+            // 关于应用
+            MeCard(
+                icon = Icons.Filled.Info,
+                title = "关于应用",
+                subtitle = "版本信息、使用帮助与反馈",
+                onClick = onOpenAbout,
+                accentTint = Color(0xFF6C8CFF),
+            )
 
             if (!importMessage.isNullOrBlank()) {
                 Text(
@@ -232,74 +214,174 @@ fun MeScreen(
                 )
             }
 
-            Text(
-                text = stringResource(R.string.settings_version, BuildConfig.VERSION_NAME) + " · 本地优先 · 数据只保存在本机",
-                style = MaterialTheme.typography.labelSmall,
-                color = style.textSecondary,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            )
-            Spacer(Modifier.size(GlassTabBarSpace))
+            Spacer(Modifier.size(GlassTabBarSpace - 12.dp))
         }
+    }
+
+    // 昵称编辑弹窗
+    if (showNicknameDialog) {
+        var draft by remember(settings.userName) { mutableStateOf(settings.userName) }
+        AlertDialog(
+            onDismissRequest = { showNicknameDialog = false },
+            containerColor = style.surfaceBottom,
+            title = { Text("编辑昵称") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("留空则为「用户」") },
+                    label = { Text("我的昵称") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = com.aichat.app.ui.theme.glassTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.setUserName(draft)
+                    showNicknameDialog = false
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNicknameDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    // 设置面板（深色模式 / 字号 / 本地 HTTP / 数据导入导出）
+    if (showSettingsSheet) {
+        AlertDialog(
+            onDismissRequest = { showSettingsSheet = false },
+            containerColor = style.surfaceBottom,
+            title = { Text("设置") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SettingsItem(
+                        title = "深色模式",
+                        subtitle = settings.themeMode.label,
+                    ) {
+                        val next = when (settings.themeMode) {
+                            com.aichat.app.data.datastore.ThemeMode.SYSTEM -> com.aichat.app.data.datastore.ThemeMode.LIGHT
+                            com.aichat.app.data.datastore.ThemeMode.LIGHT -> com.aichat.app.data.datastore.ThemeMode.DARK
+                            com.aichat.app.data.datastore.ThemeMode.DARK -> com.aichat.app.data.datastore.ThemeMode.SYSTEM
+                        }
+                        viewModel.setThemeMode(next)
+                    }
+                    SettingsItem(
+                        title = "字体大小",
+                        subtitle = "${(settings.fontSizeScale * 100).toInt()}%  · 点击切换",
+                    ) {
+                        val next = when {
+                            settings.fontSizeScale < 1.0f -> 1.0f
+                            settings.fontSizeScale < 1.15f -> 1.15f
+                            settings.fontSizeScale < 1.3f -> 1.3f
+                            else -> 0.9f
+                        }
+                        viewModel.setFontSizeScale(next)
+                    }
+                    SettingsItem(
+                        title = "允许本地 HTTP",
+                        subtitle = if (settings.allowCleartextLocal) "已开启（仅用于本机 Ollama 等）" else "已关闭",
+                    ) { viewModel.setAllowCleartextLocal(!settings.allowCleartextLocal) }
+                    SettingsItem(
+                        title = "导出完整备份（ZIP）",
+                        subtitle = "好友、会话、消息、记忆与头像/背景图片（不含 API Key）",
+                    ) {
+                        showSettingsSheet = false
+                        onExport()
+                    }
+                    onExportJson?.let { exportJson ->
+                        SettingsItem(
+                            title = "导出纯数据（JSON）",
+                            subtitle = "仅数据不含图片，兼容旧备份格式（不含 API Key）",
+                        ) {
+                            showSettingsSheet = false
+                            exportJson()
+                        }
+                    }
+                    SettingsItem(
+                        title = if (importBusy) "正在导入…" else "导入数据",
+                        subtitle = "支持 ZIP 完整备份或 JSON 数据；合并导入，同 id 覆盖、其余保留",
+                    ) {
+                        if (importBusy) return@SettingsItem
+                        showSettingsSheet = false
+                        onImport()
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSettingsSheet = false }) { Text("关闭") } },
+        )
     }
 }
 
 @Composable
-private fun GlassRow(
+private fun MeCard(
     icon: ImageVector,
     title: String,
-    subtitle: String? = null,
-    onClick: (() -> Unit)? = null,
+    subtitle: String,
+    onClick: () -> Unit,
+    accentTint: Color,
 ) {
     val style = LocalGlassStyle.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .glass(RoundedCornerShape(26.dp), elevation = 8.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlassIcon(icon)
-        Spacer(Modifier.width(12.dp))
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(accentTint.copy(alpha = 0.28f), accentTint.copy(alpha = 0.14f)))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = accentTint, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, style = MaterialTheme.typography.labelMedium, color = style.textSecondary)
-            }
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = style.textSecondary,
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
-        if (onClick != null) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = style.textSecondary)
-        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = style.textSecondary.copy(alpha = 0.8f),
+        )
     }
 }
 
 @Composable
-private fun GlassIcon(icon: ImageVector) {
+private fun SettingsItem(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
     val style = LocalGlassStyle.current
-    Box(
-        modifier = Modifier.size(36.dp).glass(CircleShape, elevation = 0.dp),
-        contentAlignment = Alignment.Center,
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = style.accent, modifier = Modifier.size(18.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = style.textPrimary, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = style.textSecondary)
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = style.textSecondary,
+        )
     }
 }
-
-@Composable
-private fun GlassDivider() {
-    val style = LocalGlassStyle.current
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        thickness = 1.dp,
-        color = style.divider,
-    )
-}
-
-@Composable
-private fun glassFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = LocalGlassStyle.current.accent,
-    unfocusedBorderColor = LocalGlassStyle.current.textSecondary.copy(alpha = 0.35f),
-    focusedLabelColor = LocalGlassStyle.current.accent,
-    unfocusedLabelColor = LocalGlassStyle.current.textSecondary,
-    cursorColor = LocalGlassStyle.current.accent,
-    focusedTextColor = LocalGlassStyle.current.textPrimary,
-    unfocusedTextColor = LocalGlassStyle.current.textPrimary,
-)

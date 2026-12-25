@@ -177,32 +177,32 @@ private fun MemoryCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Surface(
-        tonalElevation = 1.dp,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
+    val style = LocalGlassStyle.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glass(RoundedCornerShape(22.dp), elevation = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Text(
+            text = memory.content,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (memory.enabled) style.textPrimary else style.textSecondary,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = memory.content,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (memory.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                text = memory.source.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = style.accent,
+                modifier = Modifier.weight(1f),
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = memory.source.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onEdit) {
-                    Icon(Icons.Filled.Edit, contentDescription = "编辑", modifier = Modifier.width(18.dp))
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, contentDescription = "删除", modifier = Modifier.width(18.dp))
-                }
-                Switch(checked = memory.enabled, onCheckedChange = onToggle)
+            IconButton(onClick = onEdit) {
+                Icon(Icons.Filled.Edit, contentDescription = "编辑", modifier = Modifier.width(18.dp), tint = style.textSecondary)
             }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Filled.Delete, contentDescription = "删除", modifier = Modifier.width(18.dp), tint = style.textSecondary)
+            }
+            Switch(checked = memory.enabled, onCheckedChange = onToggle)
         }
     }
 }

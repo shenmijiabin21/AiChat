@@ -1,6 +1,7 @@
 package com.aichat.app.data.remote
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -9,10 +10,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
+import kotlin.coroutines.resume
 
 internal val JsonLenient = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
 internal val JsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -54,22 +59,41 @@ internal fun mapNetworkError(e: Exception): String = when (e) {
     else -> e.message ?: e.javaClass.simpleName
 }
 
-/** OkHttp 调用封装：把 non-2xx 与网络异常统一整理为 RemoteResult。 */
+/**
+ * 以可取消的方式等待 OkHttp 响应：协程取消时立即 [Call.cancel]，
+ * 从而关闭底层连接/打断 SSE 读取，而不是等读超时。
+ */
+internal suspend fun Call.awaitResult(): RemoteResult<Response> = suspendCancellableCoroutine { cont ->
+    cont.invokeOnCancellation { runCatching { cancel() } }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (cont.isCancelled) return
+            cont.resume(RemoteResult.Failure(null, mapNetworkError(e)))
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            if (cont.isCancelled) {
+                response.close()
+                return
+            }
+            if (response.isSuccessful) {
+                cont.resume(RemoteResult.Success(response))
+            } else {
+                val body = runCatching { response.body.string() }.getOrNull()
+                response.close()
+                cont.resume(RemoteResult.Failure(response.code, extractErrorMessage(body) ?: "HTTP ${response.code}"))
+            }
+        }
+    })
+}
+
+/** OkHttp 调用封装：把 non-2xx 与网络异常统一整理为 RemoteResult；取消时终止底层 Call。 */
 internal suspend fun OkHttpClient.executeChecked(
     build: () -> Request,
-): RemoteResult<okhttp3.Response> {
-    return try {
-        val response = newCall(build()).execute()
-        if (response.isSuccessful) {
-            RemoteResult.Success(response)
-        } else {
-            val body = runCatching { response.body.string() }.getOrNull()
-            response.close()
-            RemoteResult.Failure(response.code, extractErrorMessage(body) ?: "HTTP ${response.code}")
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        RemoteResult.Failure(null, mapNetworkError(e))
-    }
+): RemoteResult<Response> = try {
+    newCall(build()).awaitResult()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    RemoteResult.Failure(null, mapNetworkError(e))
 }

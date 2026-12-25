@@ -23,4 +23,7 @@ data class MessageEntity(
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
     val createdAt: Long,
+    /** 触发这条回复的请求 id；终态写入时用它与状态做一次「只成功收尾一次」的原子更新。 */
+    val requestId: String? = null,
+    val updatedAt: Long = createdAt,
 )

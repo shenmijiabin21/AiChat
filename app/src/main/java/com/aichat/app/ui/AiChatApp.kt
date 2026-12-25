@@ -1,62 +1,58 @@
 package com.aichat.app.ui
 
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChatBubble
-import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.aichat.app.R
-import com.aichat.app.data.datastore.AppSettings
+import com.aichat.app.data.background.BackgroundRefs
 import com.aichat.app.data.datastore.ThemeMode
 import com.aichat.app.ui.contacts.ContactsScreen
+import com.aichat.app.ui.me.AboutScreen
+import com.aichat.app.ui.me.AppearanceScreen
 import com.aichat.app.ui.me.MeScreen
 import com.aichat.app.ui.me.SettingsViewModel
+import com.aichat.app.ui.messages.HistoryScreen
 import com.aichat.app.ui.messages.MessagesScreen
 import com.aichat.app.ui.providers.ProviderEditScreen
 import com.aichat.app.ui.providers.ProvidersScreen
 import com.aichat.app.ui.providers.ProvidersViewModel
 import com.aichat.app.ui.theme.AiChatTheme
-import androidx.compose.ui.unit.dp
+import com.aichat.app.ui.theme.GlassBackground
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class Tab(val route: String, val labelRes: Int, val icon: ImageVector)
 
 private val Tabs = listOf(
     Tab("messages", R.string.tab_messages, Icons.Filled.ChatBubble),
-    Tab("contacts", R.string.tab_contacts, Icons.Filled.Contacts),
+    Tab("contacts", R.string.tab_partners, Icons.Filled.AutoAwesome),
     Tab("me", R.string.tab_me, Icons.Filled.Person),
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiChatApp() {
     val settingsViewModel: SettingsViewModel = hiltViewModel()
@@ -68,7 +64,17 @@ fun AiChatApp() {
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
-    AiChatTheme(darkTheme = dark, fontScale = settings.fontSizeScale) {
+    val context = LocalContext.current
+    val backdropImage = remember(settings.chatBackground) {
+        BackgroundRefs.resolve(context, settings.chatBackground)
+    }
+    AiChatTheme(
+        darkTheme = dark,
+        fontScale = settings.fontSizeScale,
+        glassOpacity = settings.glassOpacity,
+        glassBlur = settings.glassBlur,
+        backdropImage = backdropImage,
+    ) {
         val view = androidx.compose.ui.platform.LocalView.current
         androidx.compose.runtime.SideEffect {
             // 系统栏图标颜色跟随应用内主题（而不是系统主题），玻璃背景在深色下也能看清状态栏图标。
@@ -98,7 +104,7 @@ fun AiChatApp() {
             )
         }
 
-        com.aichat.app.ui.theme.GlassBackground {
+        GlassBackground {
             Box(Modifier.fillMaxSize()) {
                 val tabRoutes = Tabs.map { it.route }
                 // Tab 间左右切换：按 Tab 顺序判断方向；其它跳转（进入详情）统一从右滑入、返回反向。
@@ -164,10 +170,19 @@ fun AiChatApp() {
                     MessagesScreen(
                         onThreadClick = { threadId -> navController.navigate("chat/$threadId") },
                         onOpenGroupEdit = { threadId -> navController.navigate("group_edit?threadId=$threadId") },
+                        onFriendClick = { friendId -> navController.navigate("chat/$friendId") },
+                        onSeeAllPartners = {
+                            navController.navigate("contacts") {
+                                popUpTo("messages") { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onAddFriend = { navController.navigate("friend_edit") },
                     )
                 }
                 composable("contacts") {
-                    com.aichat.app.ui.contacts.ContactsScreen(
+                    ContactsScreen(
                         onFriendClick = { friendId -> navController.navigate("chat/$friendId") },
                         onAddFriend = { navController.navigate("friend_edit") },
                         onOpenMemories = { friendId -> navController.navigate("memories/$friendId") },
@@ -188,7 +203,23 @@ fun AiChatApp() {
                     com.aichat.app.ui.memories.MemoriesScreen(onBack = { navController.popBackStack() })
                 }
                 composable("chat/{threadId}") {
-                    com.aichat.app.ui.chat.ChatScreen(onBack = { navController.popBackStack() })
+                    com.aichat.app.ui.chat.ChatScreen(
+                        onBack = { navController.popBackStack() },
+                        settings = settings,
+                        onOpenAppearance = { navController.navigate("appearance") },
+                    )
+                }
+                composable("appearance") {
+                    AppearanceScreen(onBack = { navController.popBackStack() })
+                }
+                composable("history") {
+                    HistoryScreen(
+                        onBack = { navController.popBackStack() },
+                        onThreadClick = { threadId -> navController.navigate("chat/$threadId") },
+                    )
+                }
+                composable("about") {
+                    AboutScreen(onBack = { navController.popBackStack() })
                 }
                 composable("friend_edit?id={id}") {
                     com.aichat.app.ui.contacts.FriendEditScreen(
@@ -199,9 +230,29 @@ fun AiChatApp() {
                 composable("me") {
                     val meViewModel: com.aichat.app.ui.me.MeViewModel = hiltViewModel()
                     val meMessage by meViewModel.message.collectAsState()
-                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val meBusy by meViewModel.busy.collectAsState()
                     val scope = androidx.compose.runtime.rememberCoroutineScope()
-                    val createDocLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    val createZipLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")
+                    ) { uri ->
+                        if (uri != null) {
+                            scope.launch {
+                                val bytes = meViewModel.exportZip()
+                                if (bytes == null) {
+                                    meViewModel.setMessage("导出失败：无法读取本地数据")
+                                    return@launch
+                                }
+                                val ok = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching {
+                                        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                                            ?: error("无法打开输出文件")
+                                    }.isSuccess
+                                }
+                                meViewModel.setMessage(if (ok) "已导出完整备份（含头像与背景，不含 API Key）" else "导出失败：无法写入文件")
+                            }
+                        }
+                    }
+                    val createJsonLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
                     ) { uri ->
                         if (uri != null) {
@@ -217,7 +268,7 @@ fun AiChatApp() {
                                             ?: error("无法打开输出文件")
                                     }.isSuccess
                                 }
-                                meViewModel.setMessage(if (ok) "已导出数据（不含 API Key）" else "导出失败：无法写入文件")
+                                meViewModel.setMessage(if (ok) "已导出 JSON 数据（不含 API Key 与图片）" else "导出失败：无法写入文件")
                             }
                         }
                     }
@@ -226,15 +277,15 @@ fun AiChatApp() {
                     ) { uri ->
                         if (uri != null) {
                             scope.launch {
-                                val raw = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                val bytes = withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     runCatching {
-                                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                                     }.getOrNull()
                                 }
-                                if (raw.isNullOrBlank()) {
+                                if (bytes == null || bytes.isEmpty()) {
                                     meViewModel.setMessage("导入失败：无法读取文件")
                                 } else {
-                                    meViewModel.importJson(raw)
+                                    meViewModel.importBytes(bytes)
                                 }
                             }
                         }
@@ -242,9 +293,21 @@ fun AiChatApp() {
                     MeScreen(
                         settings = settings,
                         onProviderClick = { navController.navigate("providers") },
-                        onExport = { createDocLauncher.launch("aichat-backup.json") },
-                        onImport = { openDocLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                        onExport = { createZipLauncher.launch("aichat-backup.zip") },
+                        onExportJson = { createJsonLauncher.launch("aichat-backup.json") },
+                        onImport = { openDocLauncher.launch(arrayOf("application/zip", "application/json", "application/octet-stream", "text/*", "*/*")) },
+                        importBusy = meBusy,
                         importMessage = meMessage,
+                        onOpenAppearance = { navController.navigate("appearance") },
+                        onOpenAi = {
+                            navController.navigate("contacts") {
+                                popUpTo("messages") { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onOpenHistory = { navController.navigate("history") },
+                        onOpenAbout = { navController.navigate("about") },
                     )
                 }
                 composable("providers") {

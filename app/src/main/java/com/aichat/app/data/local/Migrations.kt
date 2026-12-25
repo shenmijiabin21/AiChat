@@ -64,5 +64,34 @@ object Migrations {
         }
     }
 
-    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+    /**
+     * 6：消息请求/更新时间、会话摘要模型、记忆重要度与使用记录、
+     * 渠道自定义明文授权、模型能力配置表。
+     * 使用 ADD COLUMN 默认值保留既有数据，不做破坏性重建。
+     */
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `requestId` TEXT")
+            db.execSQL("ALTER TABLE `messages` ADD COLUMN `updatedAt` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE `messages` SET `updatedAt` = `createdAt` WHERE `updatedAt` = 0")
+
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `summaryProviderId` TEXT")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `summaryModel` TEXT")
+
+            db.execSQL("ALTER TABLE `memories` ADD COLUMN `importance` INTEGER NOT NULL DEFAULT 3")
+            db.execSQL("ALTER TABLE `memories` ADD COLUMN `lastUsedAt` INTEGER")
+            db.execSQL("ALTER TABLE `memories` ADD COLUMN `useCount` INTEGER NOT NULL DEFAULT 0")
+
+            db.execSQL("ALTER TABLE `providers` ADD COLUMN `allowCleartext` INTEGER NOT NULL DEFAULT 0")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `model_configs` (`providerId` TEXT NOT NULL, `modelId` TEXT NOT NULL, " +
+                    "`contextWindow` INTEGER, `maxOutputTokens` INTEGER, `supportsVision` INTEGER, " +
+                    "`supportsReasoning` INTEGER, `supportsTools` INTEGER, `supportsStreaming` INTEGER, " +
+                    "`updatedAt` INTEGER NOT NULL, PRIMARY KEY(`providerId`, `modelId`))"
+            )
+        }
+    }
+
+    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 }

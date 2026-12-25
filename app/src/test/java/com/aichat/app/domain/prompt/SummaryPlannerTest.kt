@@ -43,8 +43,19 @@ class SummaryPlannerTest {
     }
 
     @Test
-    fun `unknown cursor starts from beginning`() {
+    fun `unknown cursor starts from beginning and is reported invalid`() {
         val result = SummaryPlanner.pending(history(20), cursorId = "not-found") { it.id }
         assertEquals((1..10).map { "m$it" }, result.map { it.id })
+        assertTrue(!SummaryPlanner.isCursorValid(history(20), "not-found") { it.id })
+        assertTrue(SummaryPlanner.isCursorValid(history(20), "m10") { it.id })
+        assertTrue(SummaryPlanner.isCursorValid(history(20), null) { it.id })
+    }
+
+    @Test
+    fun `afterCursor drops summarized messages and falls back to all when cursor missing`() {
+        val list = history(5)
+        assertEquals(listOf("m4", "m5"), SummaryPlanner.afterCursor(list, "m3") { it.id }.map { it.id })
+        assertEquals(listOf("m1", "m2", "m3", "m4", "m5"), SummaryPlanner.afterCursor(list, "gone") { it.id }.map { it.id })
+        assertEquals(list.map { it.id }, SummaryPlanner.afterCursor(list, null) { it.id }.map { it.id })
     }
 }
