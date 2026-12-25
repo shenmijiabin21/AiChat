@@ -156,5 +156,29 @@ object Migrations {
         }
     }
 
-    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+    /**
+     * 8（v0.4.0）：图片消息附件表、好友角色专属声音、群聊本轮回复人数预算。
+     * 使用 ADD COLUMN / CREATE TABLE 保留既有数据，不删除任何表。
+     */
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `attachments` (`id` TEXT NOT NULL, `messageId` TEXT NOT NULL, " +
+                    "`mimeType` TEXT NOT NULL, `filePath` TEXT NOT NULL, `width` INTEGER NOT NULL, " +
+                    "`height` INTEGER NOT NULL, `sizeBytes` INTEGER NOT NULL, `status` TEXT NOT NULL, " +
+                    "`createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_attachments_messageId` ON `attachments` (`messageId`)")
+
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `ttsLanguage` TEXT")
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `ttsVoice` TEXT")
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `ttsRate` REAL")
+            db.execSQL("ALTER TABLE `friends` ADD COLUMN `autoRead` INTEGER NOT NULL DEFAULT 0")
+
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `maxReplyPerRound` INTEGER")
+            db.execSQL("ALTER TABLE `threads` ADD COLUMN `includeHistoryImages` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
 }

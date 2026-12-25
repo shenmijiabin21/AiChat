@@ -14,8 +14,13 @@ object MessageVersioning {
     /** 新用户消息的组 id。 */
     fun groupIdForUserMessage(messageId: String): String = messageId
 
-    /** 界面/切换用的版本组键：组 id + 发送者类型（用户与 AI 各自独立成组）。 */
-    fun variantKey(message: MessageEntity): String = "${message.replyGroupId ?: message.id}:${message.senderType}"
+    /**
+     * 界面/切换用的版本组键：组 id + 发送者类型 + 发言成员。
+     * 私聊里同组同一好友的回复互为变体；群聊里不同成员在同一用户消息下的回复必须各自成组，
+     * 否则一个成员的回复会把其他成员的回复顶成非活跃版本。
+     */
+    fun variantKey(message: MessageEntity): String =
+        "${message.replyGroupId ?: message.id}:${message.senderType}:${message.senderFriendId.orEmpty()}"
 
     /** 计算给定版本组中下一个变体序号。 */
     fun nextVariantIndex(group: List<MessageEntity>): Int =

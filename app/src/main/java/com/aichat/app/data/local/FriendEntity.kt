@@ -26,4 +26,12 @@ data class FriendEntity(
     val speakingStyle: String? = null,
     val replyLength: String? = null,
     val backgroundStory: String? = null,
+    /** 角色专属声音：TTS 语言标签（如 zh-CN / en-US），null 表示跟随系统默认。 */
+    val ttsLanguage: String? = null,
+    /** TTS 音色设置：null 表示系统默认；可存系统 Voice 名称或音色标签。 */
+    val ttsVoice: String? = null,
+    /** TTS 语速倍率（0.5–2.0），null 表示系统默认。 */
+    val ttsRate: Float? = null,
+    /** 收到该好友的回复后是否自动朗读。 */
+    val autoRead: Boolean = false,
 )

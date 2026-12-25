@@ -96,4 +96,18 @@ class ChatExporterTest {
         assertEquals("a_b_c.md", ChatExporter.suggestedFileName("a/b:c", ChatExporter.Format.MARKDOWN))
         assertEquals("chat.txt", ChatExporter.suggestedFileName("   ", ChatExporter.Format.TEXT))
     }
+
+    @Test
+    fun `image only messages are exportable and marked in output`() {
+        val imageOnly = msg("img", "USER", "", ).copy(contentType = "IMAGE")
+        val mixed = msg("mix", "USER", "看看这张").copy(contentType = "MIXED")
+        assertEquals(listOf("img", "mix"), ChatExporter.exportableMessages(listOf(imageOnly, mixed)).map { it.id })
+        val txt = ChatExporter.export(
+            format = ChatExporter.Format.TEXT,
+            title = "聊天", friendName = "小艾", groupMembers = emptyMap(),
+            messages = listOf(imageOnly, mixed), userName = "我",
+        )
+        assertTrue(txt.contains("[图片消息]"))
+        assertTrue(txt.contains("看看这张"))
+    }
 }

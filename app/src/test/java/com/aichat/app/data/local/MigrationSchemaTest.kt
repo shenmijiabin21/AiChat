@@ -87,4 +87,47 @@ class MigrationSchemaTest {
         assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
         assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
     }
+
+    @Test
+    fun `migration 7 to 8 alters every new column of existing tables`() {
+        val v7Tables = tables(schema(7))
+        val v8Tables = tables(schema(8))
+        val migration = migrationsSource().substringAfter("MIGRATION_7_8").substringBefore("val all")
+
+        var checked = 0
+        v8Tables.forEach { (table, v8) ->
+            val v7 = v7Tables[table] ?: return@forEach // 新表单独检查
+            val added = v8.columns - v7.columns
+            added.forEach { column ->
+                checked++
+                assertTrue(
+                    "v8 new column `$table.$column` missing ALTER in MIGRATION_7_8",
+                    migration.contains("ALTER TABLE `$table` ADD COLUMN `$column`"),
+                )
+            }
+        }
+        assertTrue("v8 should add columns to existing tables", checked > 0)
+        listOf("ttsLanguage", "ttsVoice", "ttsRate", "autoRead", "maxReplyPerRound", "includeHistoryImages").forEach { col ->
+            assertTrue("expected new v8 column $col", migration.contains("`$col`"))
+        }
+    }
+
+    @Test
+    fun `migration 7 to 8 creates the attachments table`() {
+        val v8Tables = tables(schema(8))
+        assertTrue("v8 should define attachments table", v8Tables.containsKey("attachments"))
+        val migration = migrationsSource().substringAfter("MIGRATION_7_8").substringBefore("val all")
+        assertTrue(migration.contains("CREATE TABLE IF NOT EXISTS `attachments`"))
+        v8Tables.getValue("attachments").columns.forEach { col ->
+            assertTrue("attachments migration missing column `$col`", migration.contains("`$col`"))
+        }
+        assertTrue("attachments index required", migration.contains("index_attachments_messageId"))
+    }
+
+    @Test
+    fun `migration 7 to 8 does not drop tables or delete data`() {
+        val migration = migrationsSource().substringAfter("MIGRATION_7_8").substringBefore("val all")
+        assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
+        assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
+    }
 }

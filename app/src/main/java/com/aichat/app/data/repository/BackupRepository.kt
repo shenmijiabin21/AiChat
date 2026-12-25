@@ -62,6 +62,9 @@ class BackupRepository @Inject constructor(
     private val settingsStore: SettingsStore? = null,
     private val mediaStore: BackupMediaStore? = null,
     private val avatarChecker: AvatarFileChecker = AvatarFileChecker { false },
+    private val attachmentDao: com.aichat.app.data.local.AttachmentDao = com.aichat.app.data.local.AttachmentDaoStub,
+    private val attachmentChecker: com.aichat.app.data.attachment.AttachmentFileChecker =
+        com.aichat.app.data.attachment.AttachmentFileChecker { false },
 ) {
     private val json = Json {
         prettyPrint = true
@@ -164,6 +167,8 @@ class BackupRepository @Inject constructor(
                 createdAt = it.createdAt, updatedAt = it.updatedAt,
                 callUser = it.callUser, callSelf = it.callSelf, speakingStyle = it.speakingStyle,
                 replyLength = it.replyLength, backgroundStory = it.backgroundStory,
+                ttsLanguage = it.ttsLanguage, ttsVoice = it.ttsVoice, ttsRate = it.ttsRate,
+                autoRead = it.autoRead,
             )
         }
         val threads = threadDao.listAll().map {
@@ -175,6 +180,7 @@ class BackupRepository @Inject constructor(
                 kind = it.kind, parentThreadId = it.parentThreadId, archived = it.archived,
                 shareMemories = it.shareMemories, draft = it.draft, backgroundRef = it.backgroundRef,
                 accentColor = it.accentColor, updatedAt = it.updatedAt,
+                maxReplyPerRound = it.maxReplyPerRound, includeHistoryImages = it.includeHistoryImages,
             )
         }
         val messages = messageDao.listAll().map {
@@ -236,6 +242,13 @@ class BackupRepository @Inject constructor(
                 note = it.note, createdAt = it.createdAt,
             )
         }
+        val attachments = attachmentDao.listAll().map {
+            com.aichat.app.data.local.BackupAttachment(
+                id = it.id, messageId = it.messageId, mimeType = it.mimeType,
+                filePath = it.filePath, width = it.width, height = it.height,
+                sizeBytes = it.sizeBytes, status = it.status, createdAt = it.createdAt,
+            )
+        }
         return BackupFile(
             exportedAt = System.currentTimeMillis(),
             friends = friends,
@@ -247,6 +260,7 @@ class BackupRepository @Inject constructor(
             modelConfigs = modelConfigs,
             settings = settings,
             favorites = favorites,
+            attachments = attachments,
         )
     }
 
@@ -257,6 +271,13 @@ class BackupRepository @Inject constructor(
         file.settings?.let { s ->
             if (AvatarRefs.isImageRef(s.userAvatar)) paths += s.userAvatar
             if (BackgroundRefs.isImageRef(s.chatBackground)) paths += s.chatBackground
+        }
+        // 图片附件（仅当附件属于随包导出的消息）。
+        val messageIds = file.messages.map { it.id }.toSet()
+        file.attachments.forEach { a ->
+            if (a.messageId in messageIds && com.aichat.app.data.attachment.AttachmentRefs.isAttachmentRef(a.filePath)) {
+                paths += a.filePath
+            }
         }
         val store = mediaStore ?: return emptyList()
         return paths.filter { store.read(it) != null }
@@ -279,6 +300,7 @@ class BackupRepository @Inject constructor(
         val importedPaths = mutableListOf<String>()
         val store = mediaStore
         var mediaCount = 0
+        var attachmentCount = 0
         return try {
             if (store != null && media.isNotEmpty()) {
                 media.forEach { (path, bytes) ->
@@ -310,6 +332,8 @@ class BackupRepository @Inject constructor(
                         createdAt = f.createdAt, updatedAt = f.updatedAt,
                         callUser = f.callUser, callSelf = f.callSelf, speakingStyle = f.speakingStyle,
                         replyLength = f.replyLength, backgroundStory = f.backgroundStory,
+                        ttsLanguage = f.ttsLanguage, ttsVoice = f.ttsVoice, ttsRate = f.ttsRate,
+                        autoRead = f.autoRead,
                     )
                 )
             }
@@ -347,6 +371,8 @@ class BackupRepository @Inject constructor(
                         shareMemories = t.shareMemories, draft = t.draft,
                         backgroundRef = t.backgroundRef, accentColor = t.accentColor,
                         updatedAt = if (t.updatedAt > 0) t.updatedAt else t.createdAt,
+                        maxReplyPerRound = t.maxReplyPerRound,
+                        includeHistoryImages = t.includeHistoryImages,
                     )
                 )
             }
@@ -372,6 +398,23 @@ class BackupRepository @Inject constructor(
                     )
                 )
             }
+
+            // 附件元数据：消息存在且路径安全；文件恢复后为 READY，缺失标记 MISSING。
+            val validMessageIds = file.messages.filter { it.threadId in threadIds }.map { it.id }.toSet()
+            val attachmentEntities = file.attachments
+                .filter { it.messageId in validMessageIds && com.aichat.app.data.attachment.AttachmentRefs.isAttachmentRef(it.filePath) }
+                .map { a ->
+                    val recovered = a.filePath in media || attachmentChecker.exists(a.filePath)
+                    com.aichat.app.data.local.AttachmentEntity(
+                        id = a.id, messageId = a.messageId, mimeType = a.mimeType,
+                        filePath = a.filePath, width = a.width, height = a.height,
+                        sizeBytes = a.sizeBytes,
+                        status = if (recovered) "READY" else "MISSING",
+                        createdAt = a.createdAt,
+                    )
+                }
+            if (attachmentEntities.isNotEmpty()) attachmentDao.upsertAll(attachmentEntities)
+            attachmentCount = attachmentEntities.size
 
             file.providers.forEach { p ->
                 if (providerDao.findById(p.id) != null) overwritten++
@@ -444,6 +487,7 @@ class BackupRepository @Inject constructor(
                 providers = file.providers.size,
                 memories = file.memories.count { it.friendId in friendIds },
                 modelConfigs = file.modelConfigs.size,
+                attachments = attachmentCount,
                 mediaFiles = mediaCount,
                 skippedStaleStreaming = skippedStale,
                 overwritten = overwritten,

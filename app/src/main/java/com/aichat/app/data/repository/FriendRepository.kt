@@ -84,6 +84,10 @@ class FriendRepository @Inject constructor(
         speakingStyle: String? = null,
         replyLength: String? = null,
         backgroundStory: String? = null,
+        ttsLanguage: String? = null,
+        ttsVoice: String? = null,
+        ttsRate: Float? = null,
+        autoRead: Boolean = false,
     ): Friend {
         val existing = id?.let { friendDao.findById(it) }
         val now = System.currentTimeMillis()
@@ -108,6 +112,10 @@ class FriendRepository @Inject constructor(
             speakingStyle = speakingStyle?.trim()?.takeIf { it.isNotBlank() },
             replyLength = replyLength?.trim()?.takeIf { it.isNotBlank() },
             backgroundStory = backgroundStory?.trim()?.takeIf { it.isNotBlank() },
+            ttsLanguage = ttsLanguage?.trim()?.takeIf { it.isNotBlank() },
+            ttsVoice = ttsVoice?.trim()?.takeIf { it.isNotBlank() },
+            ttsRate = ttsRate?.takeIf { it > 0f },
+            autoRead = autoRead,
         )
         friendDao.upsert(entity)
         val threadId = ensurePrivateThread(entity)
@@ -200,6 +208,10 @@ class FriendRepository @Inject constructor(
             speakingStyle = dto.speakingStyle,
             replyLength = dto.replyLength,
             backgroundStory = dto.backgroundStory,
+            ttsLanguage = dto.ttsLanguage,
+            ttsVoice = dto.ttsVoice,
+            ttsRate = dto.ttsRate,
+            autoRead = dto.autoRead,
         )
         return save(entity)
     }

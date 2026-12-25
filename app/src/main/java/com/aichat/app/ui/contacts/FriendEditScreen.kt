@@ -219,6 +219,67 @@ fun FriendEditScreen(
                     )
                 }
                 item {
+                    Text("角色专属声音", style = MaterialTheme.typography.labelLarge)
+                }
+                item {
+                    val languageOptions = com.aichat.app.domain.voice.VoiceProfile.LANGUAGE_OPTIONS
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        languageOptions.forEach { (value, label) ->
+                            FilterChip(
+                                selected = state.ttsLanguage == value,
+                                onClick = { viewModel.onTtsLanguageChange(value) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = state.ttsVoice,
+                            onValueChange = viewModel::onTtsVoiceChange,
+                            label = { Text("系统音色名（可选）") },
+                            placeholder = { Text("留空用系统默认") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            colors = glassTextFieldColors(),
+                        )
+                        OutlinedTextField(
+                            value = state.ttsRateText,
+                            onValueChange = viewModel::onTtsRateChange,
+                            label = { Text("语速") },
+                            placeholder = { Text("0.5–2.0，默认 1.0") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                            colors = glassTextFieldColors(),
+                        )
+                    }
+                }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("收到回复后自动朗读", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "使用系统语音合成，不承诺接近真人；可在聊天中随时停止",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = state.autoRead,
+                            onCheckedChange = viewModel::onAutoReadChange,
+                        )
+                    }
+                }
+                item {
                     val selectedName = state.providers.firstOrNull { it.id == state.providerId }?.name ?: "跟随全局（第一个可用渠道）"
                     ExposedDropdownMenuBox(expanded = providerMenu, onExpandedChange = { providerMenu = !providerMenu }) {
                         OutlinedTextField(

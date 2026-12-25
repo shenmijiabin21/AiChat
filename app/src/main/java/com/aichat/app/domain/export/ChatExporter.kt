@@ -44,12 +44,22 @@ object ChatExporter {
                     if (!message.reasoningContent.isNullOrBlank()) {
                         append("> 思考：").append(message.reasoningContent.replace("\n", "\n> ")).append("\n\n")
                     }
-                    append(message.content.trim()).append("\n\n")
+                    append(message.content.trim())
+                    if (message.contentType == "IMAGE" || message.contentType == "MIXED") {
+                        if (message.content.isNotBlank()) append("\n\n")
+                        append("*[图片消息]*")
+                    }
+                    append("\n\n")
                     if (message.status == "STOPPED") append("*（已停止生成）*\n\n")
                     if (message.status == "ERROR") append("*（生成失败：").append(message.errorMessage ?: "未知错误").append("）*\n\n")
                 } else {
                     append("[").append(clock).append("] ").append(sender).append("：\n")
-                    append(message.content.trim()).append("\n")
+                    append(message.content.trim())
+                    if (message.contentType == "IMAGE" || message.contentType == "MIXED") {
+                        if (message.content.isNotBlank()) append("\n")
+                        append("[图片消息]")
+                    }
+                    append("\n")
                     if (message.status == "STOPPED") append("（已停止生成）\n")
                     if (message.status == "ERROR") append("（生成失败：").append(message.errorMessage ?: "未知错误").append("）\n")
                     append("\n")
@@ -80,7 +90,7 @@ object ChatExporter {
         return "$safe.${format.ext}"
     }
 
-    /** 导出消息过滤：排除进行中的占位，保留已生成内容（包括被停止/失败的部分）。 */
+    /** 导出消息过滤：排除进行中的占位，保留已生成内容（包括被停止/失败的部分）以及纯图片消息。 */
     fun exportableMessages(messages: List<MessageEntity>): List<MessageEntity> =
-        messages.filter { it.activeVersion && it.status != "STREAMING" && (it.content.isNotBlank() || it.status == "ERROR") }
+        messages.filter { it.activeVersion && it.status != "STREAMING" && (it.content.isNotBlank() || it.status == "ERROR" || it.contentType == "IMAGE") }
 }

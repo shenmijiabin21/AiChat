@@ -20,11 +20,25 @@ data class BackupFile(
     val modelConfigs: List<BackupModelConfig> = emptyList(),
     val settings: BackupSettings? = null,
     val favorites: List<BackupFavorite> = emptyList(),
+    val attachments: List<BackupAttachment> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 4
     }
 }
+
+@Serializable
+data class BackupAttachment(
+    val id: String,
+    val messageId: String,
+    val mimeType: String = "image/jpeg",
+    val filePath: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val sizeBytes: Long = 0,
+    val status: String = "READY",
+    val createdAt: Long = 0,
+)
 
 @Serializable
 data class BackupFavorite(
@@ -106,6 +120,10 @@ data class BackupFriend(
     val speakingStyle: String? = null,
     val replyLength: String? = null,
     val backgroundStory: String? = null,
+    val ttsLanguage: String? = null,
+    val ttsVoice: String? = null,
+    val ttsRate: Float? = null,
+    val autoRead: Boolean = false,
 )
 
 @Serializable
@@ -129,6 +147,8 @@ data class BackupThread(
     val backgroundRef: String? = null,
     val accentColor: Int? = null,
     val updatedAt: Long = 0,
+    val maxReplyPerRound: Int? = null,
+    val includeHistoryImages: Boolean = false,
 )
 
 @Serializable
@@ -180,6 +200,7 @@ data class BackupStats(
     val providers: Int = 0,
     val memories: Int = 0,
     val modelConfigs: Int = 0,
+    val attachments: Int = 0,
     val mediaFiles: Int = 0,
     val skippedStaleStreaming: Int = 0,
     val overwritten: Int = 0,

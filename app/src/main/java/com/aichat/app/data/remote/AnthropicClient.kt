@@ -209,8 +209,15 @@ class AnthropicClient @Inject constructor(
         }
     }
 
-    private fun mergeMessages(a: ChatMessage, b: ChatMessage): ChatMessage =
-        ChatMessage(a.role, a.parts + listOf(ContentPart.Text("\n\n")) + b.parts)
+    private fun mergeMessages(a: ChatMessage, b: ChatMessage): ChatMessage {
+        val first = a.parts.firstOrNull()
+        val second = b.parts.firstOrNull()
+        // 两侧都是纯文本时保留原有的单字符串编码，避免把普通历史变成内容块数组。
+        if (first is ContentPart.Text && a.parts.size == 1 && second is ContentPart.Text && b.parts.size == 1) {
+            return ChatMessage.text(a.role, first.text + "\n\n" + second.text)
+        }
+        return ChatMessage(a.role, a.parts + listOf(ContentPart.Text("\n\n")) + b.parts)
+    }
 
     private fun toAnthropicMessage(role: String, message: ChatMessage): JsonObject = buildJsonObject {
         put("role", role)

@@ -65,6 +65,8 @@ class BackupRepositoryTest {
         override suspend fun setShareMemories(threadId: String, share: Boolean) {}
         override suspend fun setBackgroundRef(threadId: String, ref: String?) {}
         override suspend fun setAccentColor(threadId: String, color: Int?) {}
+        override suspend fun setIncludeHistoryImages(threadId: String, include: Boolean) {}
+        override suspend fun setMaxReplyPerRound(threadId: String, limit: Int?) {}
         override suspend fun delete(threadId: String) { items.remove(threadId) }
         override suspend fun deleteTopics(parentThreadId: String) {
             items.values.removeAll { it.parentThreadId == parentThreadId }
@@ -146,10 +148,18 @@ class BackupRepositoryTest {
         override suspend fun listGroupBySender(groupId: String, senderType: String): List<MessageEntity> =
             items.values.filter { (it.replyGroupId ?: it.id) == groupId && it.senderType == senderType }
                 .sortedBy { it.variantIndex }
+        override suspend fun listGroupBySenderAndFriend(groupId: String, senderType: String, senderFriendId: String?): List<MessageEntity> =
+            items.values.filter {
+                (it.replyGroupId ?: it.id) == groupId && it.senderType == senderType &&
+                    (it.senderFriendId.orEmpty() == senderFriendId.orEmpty())
+            }.sortedBy { it.variantIndex }
         override suspend fun setActiveVariant(groupId: String, activeId: String) {
+            val active = items[activeId] ?: return
             items.keys.toList().forEach { id ->
                 val m = items.getValue(id)
-                if ((m.replyGroupId ?: m.id) == groupId) {
+                if ((m.replyGroupId ?: m.id) == groupId && m.senderType == active.senderType &&
+                    m.senderFriendId.orEmpty() == active.senderFriendId.orEmpty()
+                ) {
                     items[id] = m.copy(activeVersion = id == activeId)
                 }
             }
@@ -242,6 +252,22 @@ class BackupRepositoryTest {
         override suspend fun deleteByProvider(providerId: String) { items.values.removeAll { it.providerId == providerId } }
     }
 
+    private class FakeAttachmentDao : com.aichat.app.data.local.AttachmentDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.AttachmentEntity>()
+        override fun observeAll(): Flow<List<com.aichat.app.data.local.AttachmentEntity>> = flowOf(items.values.toList())
+        override suspend fun listByMessage(messageId: String) = items.values.filter { it.messageId == messageId }
+        override suspend fun listByMessages(messageIds: List<String>) = items.values.filter { it.messageId in messageIds }
+        override suspend fun findById(id: String) = items[id]
+        override suspend fun listAll(): List<com.aichat.app.data.local.AttachmentEntity> = items.values.toList()
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.AttachmentEntity>) {
+            items.forEach { this.items[it.id] = it }
+        }
+        override suspend fun deleteByMessage(messageId: String) { items.values.removeAll { it.messageId == messageId } }
+        override suspend fun pathsByThread(threadId: String): List<String> = emptyList()
+        override suspend fun deleteByThread(threadId: String) {}
+        override suspend fun delete(id: String) { items.remove(id) }
+    }
+
     private val friends = FakeFriendDao()
     private val threads = FakeThreadDao()
     private val messages = FakeMessageDao()
@@ -250,8 +276,10 @@ class BackupRepositoryTest {
     private val groups = FakeGroupMemberDao()
     private val modelConfigs = FakeModelConfigDao()
     private val favorites = FakeFavoriteDao()
+    private val attachments = FakeAttachmentDao()
     private val repository = BackupRepository(
         friends, threads, messages, providers, memories, groups, modelConfigs, favorites, DirectTransactionRunner,
+        attachmentDao = attachments,
     )
 
     private fun newRepository(
@@ -263,11 +291,14 @@ class BackupRepositoryTest {
         groups: FakeGroupMemberDao = FakeGroupMemberDao(),
         modelConfigs: FakeModelConfigDao = FakeModelConfigDao(),
         favorites: FakeFavoriteDao = FakeFavoriteDao(),
+        attachments: FakeAttachmentDao = FakeAttachmentDao(),
         mediaStore: BackupMediaStore? = null,
         avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
+        attachmentChecker: com.aichat.app.data.attachment.AttachmentFileChecker = com.aichat.app.data.attachment.AttachmentFileChecker { false },
     ) = BackupRepository(
         friends, threads, messages, providers, memories, groups, modelConfigs, favorites, DirectTransactionRunner,
         mediaStore = mediaStore, avatarChecker = avatarChecker,
+        attachmentDao = attachments, attachmentChecker = attachmentChecker,
     )
 
     private fun seed() {
@@ -506,5 +537,88 @@ class BackupRepositoryTest {
         assertTrue(targetProviders.items.getValue("p1").allowCleartext)
         assertEquals(128000, targetConfigs.items.getValue("p1/deepseek-chat").contextWindow)
         assertEquals(true, targetConfigs.items.getValue("p1/deepseek-chat").supportsVision)
+    }
+
+    // ---- v0.4.0：图片附件备份 ----
+
+    @Test
+    fun `zip export includes attachment media and import restores ready attachment`() = runTest {
+        seed()
+        attachments.items["a1"] = com.aichat.app.data.local.AttachmentEntity(
+            id = "a1", messageId = "m1", mimeType = "image/jpeg",
+            filePath = "attachments/pic.jpg", width = 100, height = 80, sizeBytes = 3, createdAt = 4,
+        )
+        val sourceMedia = MemoryMediaStore().apply { files["attachments/pic.jpg"] = byteArrayOf(1, 2, 3) }
+        val source = newRepository(
+            friends = friends, threads = threads, messages = messages, providers = providers,
+            memories = memories, groups = groups, modelConfigs = modelConfigs, attachments = attachments,
+            mediaStore = sourceMedia,
+        )
+        val zip = source.exportZip(includeMedia = true)
+
+        val targetAttachments = FakeAttachmentDao()
+        val targetMedia = MemoryMediaStore()
+        val target = newRepository(attachments = targetAttachments, mediaStore = targetMedia)
+        val result = target.importBytes(zip)
+        assertTrue(result is BackupResult.Success)
+        val stats = (result as BackupResult.Success).stats
+        assertEquals(1, stats.attachments)
+        assertEquals(1, stats.mediaFiles)
+        assertTrue(targetMedia.files.containsKey("attachments/pic.jpg"))
+        val restored = targetAttachments.items.getValue("a1")
+        assertEquals("READY", restored.status)
+        assertEquals(100, restored.width)
+    }
+
+    @Test
+    fun `import marks attachment missing when media file absent`() = runTest {
+        val json = """{"schemaVersion":4,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"threads":[{"id":"t1","type":"PRIVATE","friendId":"f1"}],""" +
+            """"messages":[{"id":"m1","threadId":"t1","senderType":"USER","content":"看图","status":"COMPLETE","createdAt":1}],""" +
+            """"attachments":[{"id":"a1","messageId":"m1","filePath":"attachments/missing.jpg"}]}"""
+        val targetAttachments = FakeAttachmentDao()
+        val target = newRepository(attachments = targetAttachments)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertEquals("MISSING", targetAttachments.items.getValue("a1").status)
+    }
+
+    @Test
+    fun `import skips attachment with unsafe path or orphan message`() = runTest {
+        val json = """{"schemaVersion":4,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"threads":[{"id":"t1","type":"PRIVATE","friendId":"f1"}],""" +
+            """"messages":[{"id":"m1","threadId":"t1","senderType":"USER","content":"看图","status":"COMPLETE","createdAt":1}],""" +
+            """"attachments":[{"id":"bad","messageId":"m1","filePath":"attachments/../evil.jpg"},""" +
+            """{"id":"orphan","messageId":"missing","filePath":"attachments/ok.jpg"}]}"""
+        val targetAttachments = FakeAttachmentDao()
+        val target = newRepository(attachments = targetAttachments)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertTrue(targetAttachments.items.isEmpty())
+    }
+
+    @Test
+    fun `friend tts fields and thread budget round trip through backup`() = runTest {
+        seed()
+        friends.items["f1"] = friends.items.getValue("f1").copy(
+            ttsLanguage = "zh-CN", ttsVoice = "voice-x", ttsRate = 1.25f, autoRead = true,
+        )
+        threads.items["t1"] = threads.items.getValue("t1").copy(
+            maxReplyPerRound = 3, includeHistoryImages = true,
+        )
+        val json = repository.exportJson()
+        val targetFriends = FakeFriendDao()
+        val targetThreads = FakeThreadDao()
+        val target = newRepository(friends = targetFriends, threads = targetThreads)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        val friend = targetFriends.items.getValue("f1")
+        assertEquals("zh-CN", friend.ttsLanguage)
+        assertEquals("voice-x", friend.ttsVoice)
+        assertEquals(1.25f, friend.ttsRate)
+        assertTrue(friend.autoRead)
+        val thread = targetThreads.items.getValue("t1")
+        assertEquals(3, thread.maxReplyPerRound)
+        assertTrue(thread.includeHistoryImages)
     }
 }

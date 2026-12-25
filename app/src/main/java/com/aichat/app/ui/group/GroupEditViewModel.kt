@@ -21,6 +21,8 @@ data class GroupEditUiState(
     val allFriends: List<Friend> = emptyList(),
     /** 已选成员，按选择顺序；编辑模式初始为现有成员。 */
     val selectedIds: List<String> = emptyList(),
+    /** 本轮最多回复人数（模型调用预算）；null 使用默认值。 */
+    val maxReplyPerRound: Int? = null,
     val errorMessage: String? = null,
     val finished: Boolean = false,
     val resultThreadId: String? = null,
@@ -52,6 +54,7 @@ class GroupEditViewModel @Inject constructor(
                         it.copy(
                             title = detail.title,
                             selectedIds = detail.members.map { friend -> friend.id },
+                            maxReplyPerRound = detail.maxReplyPerRound,
                         )
                     }
                 }
@@ -66,6 +69,8 @@ class GroupEditViewModel @Inject constructor(
         s.copy(selectedIds = next)
     }
 
+    fun setMaxReplyPerRound(limit: Int?) = _state.update { it.copy(maxReplyPerRound = limit) }
+
     fun save() {
         val s = _state.value
         if (s.selectedIds.isEmpty()) {
@@ -76,10 +81,12 @@ class GroupEditViewModel @Inject constructor(
             runCatching {
                 if (s.threadId == null) {
                     val newThreadId = groupRepository.createGroup(s.title, s.selectedIds)
+                    s.maxReplyPerRound?.let { groupRepository.setMaxReplyPerRound(newThreadId, it) }
                     _state.update { it.copy(finished = true, resultThreadId = newThreadId, errorMessage = null) }
                 } else {
                     if (s.title.isNotBlank()) groupRepository.renameGroup(s.threadId, s.title)
                     groupRepository.setMembers(s.threadId, s.selectedIds)
+                    groupRepository.setMaxReplyPerRound(s.threadId, s.maxReplyPerRound)
                     _state.update { it.copy(finished = true, resultThreadId = s.threadId, errorMessage = null) }
                 }
             }.onFailure { e ->

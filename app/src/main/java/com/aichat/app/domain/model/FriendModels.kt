@@ -53,6 +53,11 @@ data class Friend(
     val speakingStyle: String? = null,
     val replyLength: String? = null,
     val backgroundStory: String? = null,
+    /** 角色专属声音配置：语言标签、音色、语速、是否自动朗读。 */
+    val ttsLanguage: String? = null,
+    val ttsVoice: String? = null,
+    val ttsRate: Float? = null,
+    val autoRead: Boolean = false,
 )
 
 data class ChatThread(
@@ -78,6 +83,10 @@ data class ChatThread(
     val backgroundRef: String? = null,
     val accentColor: Int? = null,
     val updatedAt: Long = createdAt,
+    /** 群聊本轮最多回复人数（模型调用预算）；null 使用默认值。 */
+    val maxReplyPerRound: Int? = null,
+    /** 是否把历史消息中的图片附带给模型；默认 false。 */
+    val includeHistoryImages: Boolean = false,
 ) {
     val isTopic: Boolean get() = kind == ThreadKind.TOPIC
     val isGroup: Boolean get() = type == ThreadType.GROUP
@@ -111,8 +120,11 @@ data class Message(
     val variantIndex: Int = 0,
     val activeVersion: Boolean = true,
     val quoteMessageId: String? = null,
+    /** 图片附件（按时间顺序）；纯文本消息为空。 */
+    val attachments: List<MessageAttachment> = emptyList(),
 ) {
     val isUser: Boolean get() = senderType == MessageSender.USER
+    val hasAttachments: Boolean get() = attachments.isNotEmpty()
 }
 
 object ThreadType {

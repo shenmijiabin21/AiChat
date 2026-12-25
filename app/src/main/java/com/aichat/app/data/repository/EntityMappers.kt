@@ -25,4 +25,8 @@ internal fun FriendEntity.toDomain() = Friend(
     speakingStyle = speakingStyle,
     replyLength = replyLength,
     backgroundStory = backgroundStory,
+    ttsLanguage = ttsLanguage,
+    ttsVoice = ttsVoice,
+    ttsRate = ttsRate,
+    autoRead = autoRead,
 )

@@ -36,6 +36,11 @@ data class FriendEditUiState(
     val speakingStyle: String = "",
     val replyLength: String = "",
     val backgroundStory: String = "",
+    /** 角色专属声音：语言、音色、语速、自动朗读。 */
+    val ttsLanguage: String = "",
+    val ttsVoice: String = "",
+    val ttsRateText: String = "",
+    val autoRead: Boolean = false,
     val providers: List<ProviderConfig> = emptyList(),
     val isImportingAvatar: Boolean = false,
     val errorMessage: String? = null,
@@ -88,6 +93,10 @@ class FriendEditViewModel @Inject constructor(
                         speakingStyle = friend.speakingStyle.orEmpty(),
                         replyLength = friend.replyLength.orEmpty(),
                         backgroundStory = friend.backgroundStory.orEmpty(),
+                        ttsLanguage = friend.ttsLanguage.orEmpty(),
+                        ttsVoice = friend.ttsVoice.orEmpty(),
+                        ttsRateText = friend.ttsRate?.toString().orEmpty(),
+                        autoRead = friend.autoRead,
                     )
                 }
             }
@@ -109,6 +118,10 @@ class FriendEditViewModel @Inject constructor(
     fun onSpeakingStyleChange(v: String) = _state.update { it.copy(speakingStyle = v) }
     fun onReplyLengthChange(v: String) = _state.update { it.copy(replyLength = v) }
     fun onBackgroundStoryChange(v: String) = _state.update { it.copy(backgroundStory = v) }
+    fun onTtsLanguageChange(v: String) = _state.update { it.copy(ttsLanguage = v) }
+    fun onTtsVoiceChange(v: String) = _state.update { it.copy(ttsVoice = v) }
+    fun onTtsRateChange(v: String) = _state.update { it.copy(ttsRateText = v) }
+    fun onAutoReadChange(v: Boolean) = _state.update { it.copy(autoRead = v) }
 
     /** 从相册选图后调用：解码压缩并保存到私有目录。 */
     fun onImagePicked(uri: Uri) {
@@ -153,6 +166,10 @@ class FriendEditViewModel @Inject constructor(
                     speakingStyle = s.speakingStyle,
                     replyLength = s.replyLength,
                     backgroundStory = s.backgroundStory,
+                    ttsLanguage = s.ttsLanguage,
+                    ttsVoice = s.ttsVoice,
+                    ttsRate = s.ttsRateText.toFloatOrNull()?.coerceIn(0.5f, 2.0f),
+                    autoRead = s.autoRead,
                 )
             }.onSuccess {
                 // 旧图片头像已不再被引用时删除，避免残留文件。

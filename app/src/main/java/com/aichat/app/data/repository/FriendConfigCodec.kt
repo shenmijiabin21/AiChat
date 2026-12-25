@@ -24,6 +24,10 @@ data class FriendConfigExport(
     val speakingStyle: String? = null,
     val replyLength: String? = null,
     val backgroundStory: String? = null,
+    val ttsLanguage: String? = null,
+    val ttsVoice: String? = null,
+    val ttsRate: Float? = null,
+    val autoRead: Boolean = false,
 ) {
     companion object {
         fun fromEntity(entity: FriendEntity): FriendConfigExport = FriendConfigExport(
@@ -42,6 +46,10 @@ data class FriendConfigExport(
             speakingStyle = entity.speakingStyle,
             replyLength = entity.replyLength,
             backgroundStory = entity.backgroundStory,
+            ttsLanguage = entity.ttsLanguage,
+            ttsVoice = entity.ttsVoice,
+            ttsRate = entity.ttsRate,
+            autoRead = entity.autoRead,
         )
     }
 }

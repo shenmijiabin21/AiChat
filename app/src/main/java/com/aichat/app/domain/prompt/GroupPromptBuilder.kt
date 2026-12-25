@@ -1,5 +1,6 @@
 package com.aichat.app.domain.prompt
 
+import com.aichat.app.data.local.AttachmentEntity
 import com.aichat.app.data.local.MessageEntity
 import com.aichat.app.domain.model.ChatMessage
 import com.aichat.app.domain.model.ChatRole
@@ -32,6 +33,11 @@ object GroupPromptBuilder {
         maxMessages: Int = PromptBuilder.DEFAULT_MAX_HISTORY_MESSAGES,
         summaryCursorId: String? = null,
         includeStopped: Boolean = false,
+        historyAttachments: Map<String, List<AttachmentEntity>> = emptyMap(),
+        historyImageLoader: HistoryImageLoader? = null,
+        includeHistoryImages: Boolean = false,
+        /** 当前这轮用户消息 id：其图片即使未开启历史图片也始终附带。 */
+        currentImageMessageId: String? = null,
     ): ContextResult {
         val displayName = userName?.takeIf { it.isNotBlank() } ?: "用户"
         val friendsById = members.associateBy { it.id }
@@ -73,7 +79,7 @@ object GroupPromptBuilder {
         // 从最新往旧累加预算，之后合并相邻同角色消息。
         val keptEntities = ArrayDeque<MessageEntity>()
         for (entity in usable.asReversed()) {
-            val converted = toChatMessage(entity, speaker, friendsById, displayName) ?: continue
+            val converted = toChatMessage(entity, speaker, friendsById, displayName, historyAttachments, historyImageLoader, includeHistoryImages, currentImageMessageId) ?: continue
             val cost = TokenEstimator.estimate(converted)
             if (keptEntities.isNotEmpty() && cost > remaining) break
             keptEntities.addFirst(entity)
@@ -82,7 +88,7 @@ object GroupPromptBuilder {
 
         val merged = mutableListOf<ChatMessage>()
         keptEntities.forEach { entity ->
-            val message = toChatMessage(entity, speaker, friendsById, displayName) ?: return@forEach
+            val message = toChatMessage(entity, speaker, friendsById, displayName, historyAttachments, historyImageLoader, includeHistoryImages, currentImageMessageId) ?: return@forEach
             if (merged.isNotEmpty() && merged.last().role == message.role && message.role == ChatRole.USER) {
                 merged[merged.lastIndex] = merge(merged.last(), message)
             } else {
@@ -97,10 +103,13 @@ object GroupPromptBuilder {
         result += systemMessage
         result += merged
         result += turnPrompt
+        val includedImages = result.sumOf { msg -> msg.parts.count { it is ContentPart.Image } }
         return ContextResult(
             messages = result,
             droppedCount = history.size - keptEntities.size,
             usedSummary = !summary.isNullOrBlank(),
+            includedImageCount = includedImages,
+            skippedImageCount = (historyAttachments.values.sumOf { it.size } - includedImages).coerceAtLeast(0),
         )
     }
 
@@ -109,20 +118,37 @@ object GroupPromptBuilder {
         speaker: Friend,
         friendsById: Map<String, Friend>,
         userName: String,
-    ): ChatMessage? = when (MessageSender.fromName(entity.senderType)) {
-        MessageSender.USER -> ChatMessage.text(ChatRole.USER, "[$userName] ${entity.content}")
-        MessageSender.FRIEND -> {
-            val senderId = entity.senderFriendId
-            if (senderId == speaker.id) {
-                ChatMessage.text(ChatRole.ASSISTANT, entity.content)
-            } else {
-                val name = friendsById[senderId]?.name ?: "成员"
-                ChatMessage.text(ChatRole.USER, "[$name] ${entity.content}")
+        historyAttachments: Map<String, List<AttachmentEntity>>,
+        historyImageLoader: HistoryImageLoader?,
+        includeHistoryImages: Boolean,
+        currentImageMessageId: String?,
+    ): ChatMessage? {
+        val attachments = historyAttachments[entity.id].orEmpty()
+        val withImages = includeHistoryImages || entity.id == currentImageMessageId
+        val images = if (withImages && historyImageLoader != null && attachments.isNotEmpty()) {
+            attachments.mapNotNull { attachment -> historyImageLoader.load(attachment) }
+        } else emptyList()
+        return when (MessageSender.fromName(entity.senderType)) {
+            MessageSender.USER -> MessageContentCodec.build(ChatRole.USER, "[$userName] ${entity.content}", images, includeImages = images.isNotEmpty())
+            MessageSender.FRIEND -> {
+                val senderId = entity.senderFriendId
+                if (senderId == speaker.id) {
+                    MessageContentCodec.build(ChatRole.ASSISTANT, entity.content, images, includeImages = images.isNotEmpty())
+                } else {
+                    val name = friendsById[senderId]?.name ?: "成员"
+                    MessageContentCodec.build(ChatRole.USER, "[$name] ${entity.content}", images, includeImages = images.isNotEmpty())
+                }
             }
+            MessageSender.SYSTEM -> null
         }
-        MessageSender.SYSTEM -> null
     }
 
-    private fun merge(a: ChatMessage, b: ChatMessage): ChatMessage =
-        ChatMessage(a.role, a.parts + listOf(ContentPart.Text("\n")) + b.parts)
+    private fun merge(a: ChatMessage, b: ChatMessage): ChatMessage {
+        val first = a.parts.firstOrNull()
+        val second = b.parts.firstOrNull()
+        if (first is ContentPart.Text && a.parts.size == 1 && second is ContentPart.Text && b.parts.size == 1) {
+            return ChatMessage.text(a.role, first.text + "\n" + second.text)
+        }
+        return ChatMessage(a.role, a.parts + listOf(ContentPart.Text("\n")) + b.parts)
+    }
 }

@@ -1,5 +1,6 @@
 package com.aichat.app.domain.prompt
 
+import com.aichat.app.data.local.AttachmentEntity
 import com.aichat.app.data.local.MessageEntity
 import com.aichat.app.domain.model.ChatMessage
 import com.aichat.app.domain.model.ChatRole
@@ -17,14 +18,28 @@ data class ContextResult(
     /** system 或当前输入超预算时被缩短。 */
     val shortenedSystem: Boolean = false,
     val shortenedUser: Boolean = false,
+    /** 实际附带进上下文的图片数量（用于提示历史图片是否已发送）。 */
+    val includedImageCount: Int = 0,
+    /** 因预算或策略被跳过的图片数量。 */
+    val skippedImageCount: Int = 0,
 )
+
+/**
+ * 历史消息图片读取器：把附件元数据转成可发送的字节内容；文件缺失时返回 null（跳过该图）。
+ * 由调用方注入，便于单元测试不依赖 Android 文件系统。
+ */
+fun interface HistoryImageLoader {
+    fun load(attachment: AttachmentEntity): MessageContentCodec.AttachmentBytes?
+}
 
 /**
  * 带 Token 预算的上下文组装：
  * system（人设 + 记忆 + 摘要）→ 最近历史 → 当前用户输入。
  * - 只发送摘要游标之后的原始有效历史（ERROR/INTERRUPTED 与默认 STOPPED 排除）；
  * - 超预算时从最旧的历史开始裁剪，不无条件保留第一条超预算历史；
- * - system / 当前输入超长时缩短，避免超出模型窗口。
+ * - system / 当前输入超长时缩短，避免超出模型窗口；
+ * - 图片消息：默认只有当前消息附带刚发送的图片；历史图片由 includeHistoryImages 控制，
+ *   避免每次请求都重复上传历史图片产生额外费用。
  */
 object ContextBuilder {
 
@@ -45,6 +60,12 @@ object ContextBuilder {
         maxMessages: Int = PromptBuilder.DEFAULT_MAX_HISTORY_MESSAGES,
         summaryCursorId: String? = null,
         includeStopped: Boolean = false,
+        currentUserAttachments: List<MessageContentCodec.AttachmentBytes> = emptyList(),
+        historyAttachments: Map<String, List<AttachmentEntity>> = emptyMap(),
+        historyImageLoader: HistoryImageLoader? = null,
+        includeHistoryImages: Boolean = false,
+        /** 当前这轮用户消息 id：即使未开启历史图片，其自身图片也始终附带。 */
+        currentImageMessageId: String? = null,
     ): ContextResult {
         val systemText = buildString {
             append(
@@ -70,17 +91,23 @@ object ContextBuilder {
             .let { SummaryPlanner.afterCursor(it, summaryCursorId) { entity -> entity.id } }
 
         val budget = budgetTokens.coerceAtLeast(1)
-        val fitted = fitSystemAndUser(systemText, userMessage, budget)
+        val fitted = fitSystemAndUser(systemText, userMessage, currentUserAttachments, budget)
 
         val converted = usable
-            .mapNotNull { entity ->
-                when (MessageSender.fromName(entity.senderType)) {
-                    MessageSender.USER -> ChatMessage.text(ChatRole.USER, entity.content)
-                    MessageSender.FRIEND -> ChatMessage.text(ChatRole.ASSISTANT, entity.content)
-                    MessageSender.SYSTEM -> null
-                }
-            }
             .takeLast(maxMessages)
+            .mapNotNull { entity ->
+                val attachments = historyAttachments[entity.id].orEmpty()
+                val withImages = includeHistoryImages || entity.id == currentImageMessageId
+                val images = if (withImages && historyImageLoader != null && attachments.isNotEmpty()) {
+                    attachments.mapNotNull { attachment -> historyImageLoader.load(attachment) }
+                } else emptyList()
+                val role = when (MessageSender.fromName(entity.senderType)) {
+                    MessageSender.USER -> ChatRole.USER
+                    MessageSender.FRIEND -> ChatRole.ASSISTANT
+                    MessageSender.SYSTEM -> return@mapNotNull null
+                }
+                MessageContentCodec.build(role, entity.content, images, includeImages = images.isNotEmpty())
+            }
 
         // 从最新往旧累加，直到预算用完。
         val kept = ArrayDeque<ChatMessage>()
@@ -95,12 +122,16 @@ object ContextBuilder {
         result += fitted.systemMessage
         result += kept
         result += fitted.currentUser
+        val includedImages = result.sumOf { msg -> msg.parts.count { it is com.aichat.app.domain.model.ContentPart.Image } }
+        val totalImages = currentUserAttachments.size + historyAttachments.values.sumOf { it.size }
         return ContextResult(
             messages = result,
             droppedCount = history.size - kept.size,
             usedSummary = !summary.isNullOrBlank(),
             shortenedSystem = fitted.shortenedSystem,
             shortenedUser = fitted.shortenedUser,
+            includedImageCount = includedImages,
+            skippedImageCount = (totalImages - includedImages).coerceAtLeast(0),
         )
     }
 
@@ -113,31 +144,46 @@ object ContextBuilder {
     )
 
     /**
-     * 优先保留当前输入（最多预算的一半），剩余给 system；两者超长时分别截断。
+     * 优先保留当前输入（含图片；最多预算的一半），剩余给 system；两者超长时分别截断。
      */
-    private fun fitSystemAndUser(systemText: String, userMessage: String, budget: Int): Fitted {
+    private fun fitSystemAndUser(
+        systemText: String,
+        userMessage: String,
+        currentUserAttachments: List<MessageContentCodec.AttachmentBytes>,
+        budget: Int,
+    ): Fitted {
         val systemOverhead = TokenEstimator.MESSAGE_OVERHEAD
         val systemCost = TokenEstimator.estimate(systemText) + systemOverhead
-        val userCost = TokenEstimator.estimate(userMessage) + TokenEstimator.MESSAGE_OVERHEAD
+        val imageCost = currentUserAttachments.count { (it.bytes?.isNotEmpty() == true) } * TokenEstimator.IMAGE_TOKEN_COST
+        val userCost = TokenEstimator.estimate(userMessage) + TokenEstimator.MESSAGE_OVERHEAD + imageCost
+        val maxImageCost = (budget / 2).coerceAtLeast(0)
+        val allowedImageCost = imageCost.coerceAtMost(maxImageCost)
         if (systemCost + userCost <= budget) {
             return Fitted(
                 ChatMessage.text(ChatRole.SYSTEM, systemText),
-                ChatMessage.text(ChatRole.USER, userMessage),
+                MessageContentCodec.build(ChatRole.USER, userMessage, currentUserAttachments, includeImages = true),
                 shortenedSystem = false,
                 shortenedUser = false,
                 remaining = budget - systemCost - userCost,
             )
         }
-        // 输入最多占一半预算，至少 MIN_USER_TOKENS（预算极小时按剩余算）。
+        // 输入（含图片）最多占一半预算，至少 MIN_USER_TOKENS（预算极小时按剩余算）。
         val userBudget = (budget / 2).coerceAtLeast(MIN_USER_TOKENS).coerceAtMost(budget)
-        val userText = if (userCost <= userBudget) userMessage else truncateText(userMessage, userBudget - TokenEstimator.MESSAGE_OVERHEAD)
-        val userFinalCost = TokenEstimator.estimate(userText) + TokenEstimator.MESSAGE_OVERHEAD
+        val allowedImages = if (allowedImageCost <= userBudget) {
+            // 图片在预算内尽量全部保留；超出时按剩余预算逐张携带。
+            val maxByBudget = ((userBudget - TokenEstimator.MESSAGE_OVERHEAD) / TokenEstimator.IMAGE_TOKEN_COST).coerceAtLeast(0)
+            currentUserAttachments.take(maxByBudget)
+        } else emptyList()
+        val keptImageCost = allowedImages.count { (it.bytes?.isNotEmpty() == true) } * TokenEstimator.IMAGE_TOKEN_COST
+        val textBudget = (userBudget - keptImageCost - TokenEstimator.MESSAGE_OVERHEAD).coerceAtLeast(0)
+        val userText = if (TokenEstimator.estimate(userMessage) <= textBudget) userMessage else truncateText(userMessage, textBudget)
+        val userFinalCost = TokenEstimator.estimate(userText) + TokenEstimator.MESSAGE_OVERHEAD + keptImageCost
         val systemBudget = (budget - userFinalCost).coerceAtLeast(MIN_SYSTEM_TOKENS.coerceAtMost(budget))
         val systemFinal = if (systemCost <= systemBudget) systemText else truncateText(systemText, systemBudget - systemOverhead)
         val remaining = (budget - userFinalCost - TokenEstimator.estimate(systemFinal) - systemOverhead).coerceAtLeast(0)
         return Fitted(
             ChatMessage.text(ChatRole.SYSTEM, systemFinal),
-            ChatMessage.text(ChatRole.USER, userText),
+            MessageContentCodec.build(ChatRole.USER, userText, allowedImages, includeImages = allowedImages.isNotEmpty()),
             shortenedSystem = systemFinal != systemText,
             shortenedUser = userText != userMessage,
             remaining = remaining,

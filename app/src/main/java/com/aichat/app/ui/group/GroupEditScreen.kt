@@ -1,6 +1,7 @@
 ﻿package com.aichat.app.ui.group
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -69,6 +70,23 @@ fun GroupEditScreen(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         colors = glassTextFieldColors(),
             )
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text("每轮最多回复人数（模型调用预算）", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val options = listOf(1, 2, 3, 4, 6, 8)
+                    options.forEach { option ->
+                        val selected = (state.maxReplyPerRound ?: com.aichat.app.domain.group.GroupReplyOrchestrator.DEFAULT_MAX_REPLY_PER_ROUND) == option
+                        androidx.compose.material3.FilterChip(
+                            selected = selected,
+                            onClick = { viewModel.setMaxReplyPerRound(option) },
+                            label = { Text(option.toString()) },
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,

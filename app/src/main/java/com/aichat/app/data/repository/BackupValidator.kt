@@ -1,5 +1,6 @@
 package com.aichat.app.data.repository
 
+import com.aichat.app.data.attachment.AttachmentRefs
 import com.aichat.app.data.avatar.AvatarRefs
 import com.aichat.app.data.background.BackgroundRefs
 import com.aichat.app.data.local.BackupFile
@@ -91,7 +92,7 @@ object BackupValidator {
     private fun checkLimit(label: String, count: Int, limit: Int): String? =
         if (count > limit) "备份中${label}数量（$count）超过上限 $limit" else null
 
-    /** 校验媒体文件相对路径：只接受 avatars/<文件名> 或 backgrounds/<文件名>，防止路径穿越。 */
+    /** 校验媒体文件相对路径：只接受 avatars/<文件名>、backgrounds/<文件名> 或 attachments/<文件名>，防止路径穿越。 */
     fun isSafeMediaPath(path: String): Boolean =
-        AvatarRefs.isImageRef(path) || BackgroundRefs.isImageRef(path)
+        AvatarRefs.isImageRef(path) || BackgroundRefs.isImageRef(path) || AttachmentRefs.isAttachmentRef(path)
 }

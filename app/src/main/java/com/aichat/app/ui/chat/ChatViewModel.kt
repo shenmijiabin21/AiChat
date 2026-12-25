@@ -1,14 +1,18 @@
 package com.aichat.app.ui.chat
 
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aichat.app.data.attachment.AttachmentStore
+import com.aichat.app.data.local.AttachmentEntity
 import com.aichat.app.data.local.MessageDao
 import com.aichat.app.data.remote.LlmGateway
 import com.aichat.app.data.repository.ChatRepository
 import com.aichat.app.data.repository.GroupRepository
 import com.aichat.app.data.repository.MaintenanceRepository
 import com.aichat.app.data.repository.MemoryRepository
+import com.aichat.app.data.voice.SystemTtsProvider
 import com.aichat.app.di.AppSingleton
 import com.aichat.app.di.ApplicationScope
 import com.aichat.app.domain.chat.ChatGenerationManager
@@ -16,17 +20,28 @@ import com.aichat.app.domain.chat.GenerationSnapshot
 import com.aichat.app.domain.chat.ReplyFinalizer
 import com.aichat.app.domain.chat.ReplyOutcome
 import com.aichat.app.domain.group.GroupReplyOrchestrator
+import com.aichat.app.domain.group.GroupRoundTracker
 import com.aichat.app.domain.model.ChatMessage
 import com.aichat.app.domain.model.ChatRequest
 import com.aichat.app.domain.model.Friend
 import com.aichat.app.domain.model.Message
 import com.aichat.app.domain.model.MessageSender
+import com.aichat.app.domain.model.MessageStatus
 import com.aichat.app.domain.model.ModelConfig
+import com.aichat.app.domain.model.PendingAttachment
 import com.aichat.app.domain.model.StreamEvent
 import com.aichat.app.domain.model.ThreadType
+import com.aichat.app.domain.model.VisionGate
 import com.aichat.app.domain.prompt.ContextBuilder
 import com.aichat.app.domain.prompt.GroupPromptBuilder
+import com.aichat.app.domain.prompt.HistoryImageLoader
 import com.aichat.app.domain.prompt.MemoryRecall
+import com.aichat.app.domain.prompt.MessageContentCodec
+import com.aichat.app.domain.voice.SpeechTextSanitizer
+import com.aichat.app.domain.voice.SttProvider
+import com.aichat.app.domain.voice.SttResult
+import com.aichat.app.domain.voice.TtsResult
+import com.aichat.app.domain.voice.VoiceProfile
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +88,19 @@ data class ChatUiState(
     val favoriteIds: Map<String, String> = emptyMap(),
     /** 话题列表（主私聊入口下的独立话题）。 */
     val topics: List<com.aichat.app.domain.model.ChatThread> = emptyList(),
+    /** 已选待发送图片（已压缩保存到私有目录）。 */
+    val pendingAttachments: List<PendingAttachment> = emptyList(),
+    /** 是否把历史消息中的图片也发送给模型（默认关闭，避免重复上传历史图片）。 */
+    val includeHistoryImages: Boolean = false,
+    /** 群聊本轮各成员回复状态（仅群聊使用）。 */
+    val groupRound: com.aichat.app.domain.group.GroupRoundSummary? = null,
+    /** 语音相关：是否正在识别、是否正在朗读。 */
+    val isListening: Boolean = false,
+    val isSpeaking: Boolean = false,
+    /** 群聊当前模型调用预算（每轮最多回复人数）；null 使用默认值。 */
+    val maxReplyPerRound: Int? = null,
+    /** 群聊存在无效 @（如 @路人甲）时提示，不自动触发全员模型调用。 */
+    val groupMentionNotice: String? = null,
 ) {
     /**
      * 界面上展示的消息：只展示活跃版本；把内存中的流式内容覆盖到对应消息上，避免逐 token 写库。
@@ -80,7 +108,7 @@ data class ChatUiState(
      */
     val displayMessages: List<Message> = run {
         val active = if (versionsByGroup.isEmpty()) messages else messages.filter { msg ->
-            val key = "${msg.replyGroupId ?: msg.id}:${msg.senderType.name}"
+            val key = versionKey(msg)
             versionsByGroup[key]?.let { info -> info.activeMessageId == msg.id } ?: true
         }
         if (streamingMessageId == null) active else active.map { msg ->
@@ -91,6 +119,10 @@ data class ChatUiState(
     }
 
     fun memberById(id: String?): Friend? = groupMembers.firstOrNull { it.id == id }
+
+    /** 群聊每个成员在本轮的状态（按成员 id 快速查询）；非群聊返回 null。 */
+    fun memberRoundState(friendId: String): com.aichat.app.domain.group.GroupMemberRoundState? =
+        groupRound?.members?.firstOrNull { it.friendId == friendId }
 }
 
 /** 一条消息所在版本组的状态（用于左右切换与「x/y」展示）。 */
@@ -100,6 +132,10 @@ data class MessageVersionInfo(
     val activeIndex: Int,
     val total: Int,
 )
+
+/** 与 [com.aichat.app.domain.chat.MessageVersioning.variantKey] 保持一致的界面键（含发言成员）。 */
+internal fun versionKey(message: Message): String =
+    "${message.replyGroupId ?: message.id}:${message.senderType.name}:${message.senderFriendId.orEmpty()}"
 
 @HiltViewModel
 class ChatViewModel @Inject constructor(
@@ -112,6 +148,9 @@ class ChatViewModel @Inject constructor(
     private val userPreferences: com.aichat.app.data.datastore.SettingsStore,
     private val memoryRepository: MemoryRepository,
     private val favoriteRepository: com.aichat.app.data.repository.FavoriteRepository,
+    private val attachmentStore: AttachmentStore,
+    private val ttsProvider: SystemTtsProvider,
+    private val sttProvider: SttProvider,
     @AppSingleton private val generationManager: ChatGenerationManager,
     @ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
@@ -129,6 +168,15 @@ class ChatViewModel @Inject constructor(
 
     /** 页面 ViewModel 被销毁时只取消观察者，不取消已提交到应用级作用域的生成任务。 */
     private val observers = mutableListOf<Job>()
+
+    /** 由私有文件读取附件字节，供上下文组装使用；文件缺失返回 null。 */
+    private val imageLoader = HistoryImageLoader { entity ->
+        MessageContentCodec.AttachmentBytes(entity.mimeType, entity.filePath, attachmentStore.readBytes(entity.filePath))
+    }
+
+    /** 本轮群聊状态：按轮次记录，重试单个成员时复用同一轮。 */
+    private var currentRound: com.aichat.app.domain.group.GroupRoundSummary? = null
+    private var pendingRetryTarget: String? = null
 
     init {
         observers += viewModelScope.launch {
@@ -149,6 +197,8 @@ class ChatViewModel @Inject constructor(
                     groupTitle = if (isGroup) thread?.title ?: "群聊" else null,
                     thread = thread,
                     input = thread?.draft.orEmpty(),
+                    maxReplyPerRound = thread?.maxReplyPerRound,
+                    includeHistoryImages = thread?.includeHistoryImages ?: false,
                 )
             }
             // 草稿内存初值与已保存草稿一致，避免未编辑就清理已有草稿。
@@ -159,7 +209,13 @@ class ChatViewModel @Inject constructor(
                 launch {
                     groupRepository.groupDetail(resolvedThreadId).collect { detail ->
                         if (detail != null) {
-                            _state.update { it.copy(groupTitle = detail.title, groupMembers = detail.members) }
+                            _state.update {
+                                it.copy(
+                                    groupTitle = detail.title,
+                                    groupMembers = detail.members,
+                                    maxReplyPerRound = detail.maxReplyPerRound,
+                                )
+                            }
                         }
                     }
                 }
@@ -185,12 +241,45 @@ class ChatViewModel @Inject constructor(
                     _state.update { it.copy(topics = chatRepository.topics(parentId)) }
                 }
             }
+            loadGroupRoundFromHistory(isGroup)
         }
     }
 
-    /** 计算每个（回复组 + 发送者类型）的活跃版本与序号，供界面左右切换与「x/y」显示。 */
+    /** 进程内重建页面时，从当前群聊最新一轮回复恢复各成员状态（已完成/失败/跳过）。 */
+    private fun loadGroupRoundFromHistory(isGroup: Boolean) {
+        if (!isGroup) return
+        viewModelScope.launch {
+            val thread = chatRepository.thread(threadId) ?: return@launch
+            val messages = chatRepository.listMessageEntities(threadId)
+            val lastUser = messages.lastOrNull { it.senderType == MessageSender.USER.name } ?: return@launch
+            val roundMessages = messages.filter { it.replyGroupId == lastUser.id && it.senderType == MessageSender.FRIEND.name }
+            if (roundMessages.isEmpty()) return@launch
+            // 同一成员可能有多个版本，取每个成员最新一条（活跃版本优先）。
+            val latestByMember = roundMessages
+                .groupBy { it.senderFriendId.orEmpty() }
+                .mapValues { (_, list) -> list.firstOrNull { it.activeVersion } ?: list.maxByOrNull { it.createdAt }!! }
+            val members = _state.value.groupMembers.ifEmpty { groupRepository.members(threadId) }
+            val summary = GroupRoundTracker.start(lastUser.id, lastUser.id, members.map { it.id }).let { base ->
+                latestByMember.values.fold(base) { acc, msg ->
+                    when (msg.status) {
+                        MessageStatus.COMPLETE.name -> GroupRoundTracker.markCompleted(
+                            acc, msg.senderFriendId.orEmpty(), msg.id, msg.model, msg.promptTokens, msg.completionTokens,
+                        )
+                        MessageStatus.ERROR.name, MessageStatus.INTERRUPTED.name -> GroupRoundTracker.markFailed(
+                            acc, msg.senderFriendId.orEmpty(), msg.errorMessage ?: "生成失败", msg.id,
+                        )
+                        else -> acc
+                    }
+                }
+            }
+            currentRound = summary
+            _state.update { it.copy(groupRound = summary) }
+        }
+    }
+
+    /** 计算每个（回复组 + 发送者类型 + 发言成员）的活跃版本与序号，供界面左右切换与「x/y」显示。 */
     private fun buildVersions(list: List<Message>): Map<String, MessageVersionInfo> {
-        val groups = list.groupBy { "${it.replyGroupId ?: it.id}:${it.senderType.name}" }
+        val groups = list.groupBy { versionKey(it) }
         val result = HashMap<String, MessageVersionInfo>()
         groups.forEach { (key, group) ->
             val sorted = group.sortedBy { it.variantIndex }
@@ -245,6 +334,49 @@ class ChatViewModel @Inject constructor(
 
     private var lastPersistedDraft: String = ""
 
+    // ---- 图片消息（P2-01） ----
+
+    /** 选图后调用：压缩去 EXIF 保存到私有目录，加入待发送列表。 */
+    fun addImage(uri: Uri) {
+        if (_state.value.invalidThread) return
+        viewModelScope.launch {
+            val saved = attachmentStore.saveFromUri(uri)
+            if (saved == null) {
+                _state.update { it.copy(errorMessage = "无法读取所选图片") }
+                return@launch
+            }
+            val current = _state.value.pendingAttachments
+            if (current.size >= MAX_PENDING_IMAGES) {
+                attachmentStore.delete(saved.filePath)
+                _state.update { it.copy(errorMessage = "一条消息最多附带 $MAX_PENDING_IMAGES 张图片") }
+                return@launch
+            }
+            _state.update { it.copy(pendingAttachments = current + saved, errorMessage = null) }
+        }
+    }
+
+    fun removePendingImage(id: String) {
+        val current = _state.value.pendingAttachments
+        val target = current.firstOrNull { it.id == id } ?: return
+        attachmentStore.delete(target.filePath)
+        _state.update { it.copy(pendingAttachments = current.filterNot { it.id == id }) }
+    }
+
+    fun setIncludeHistoryImages(include: Boolean) {
+        _state.update { it.copy(includeHistoryImages = include) }
+        if (threadId.isNotBlank()) {
+            viewModelScope.launch { runCatching { chatRepository.setIncludeHistoryImages(threadId, include) } }
+        }
+    }
+
+    /** 当前模型对图片输入的接收能力；用于发送前门控与 UI 提示。 */
+    private suspend fun currentVisionGate(friend: Friend?): VisionGate {
+        if (friend == null) return VisionGate.SUPPORTED // 群聊按各成员分别判断
+        val resolution = chatRepository.resolveRuntime(friend) as? ChatRepository.RuntimeResolution.Ready
+            ?: return VisionGate.UNKNOWN
+        return chatRepository.visionGate(resolution.providerId, resolution.model)
+    }
+
     fun send() {
         if (_state.value.invalidThread) return
         val editingId = _state.value.editingMessageId
@@ -253,18 +385,35 @@ class ChatViewModel @Inject constructor(
             return
         }
         val text = _state.value.input.trim()
-        if (text.isEmpty() || threadId.isBlank()) return
-        val quoteId = _state.value.replyTo?.id
+        val pendingImages = _state.value.pendingAttachments
+        if ((text.isEmpty() && pendingImages.isEmpty()) || threadId.isBlank()) return
         val requestId = UUID.randomUUID().toString()
+        val quoteId = _state.value.replyTo?.id
         // 同步原子占用发送资格：快速双击第二次直接返回；清空输入在占用成功之后。
         if (!generationManager.tryAcquire(GenerationSnapshot(requestId = requestId, threadId = threadId))) return
-        _state.update { it.copy(input = "", replyTo = null) }
+        _state.update { it.copy(input = "", replyTo = null, pendingAttachments = emptyList(), groupMentionNotice = null) }
         draftValue = ""
         lastPersistedDraft = ""
         viewModelScope.launch { runCatching { chatRepository.setDraft(threadId, null) } }
         launchRequest(requestId) {
-            val appended = chatRepository.appendUserMessage(threadId, text, quoteId)
+            // 图片发送前门控：模型未明确配置支持视觉时不发送，避免向不支持/未知渠道上传图片后失败。
+            if (pendingImages.isNotEmpty() && !_state.value.isGroup) {
+                val gate = currentVisionGate(_state.value.friend)
+                if (!gate.allowsVision()) {
+                    // 回滚：保留文本输入与待发送图片，让用户改选模型或取消图片。
+                    _state.update {
+                        it.copy(
+                            input = text,
+                            pendingAttachments = pendingImages,
+                            errorMessage = "${gate.label}，图片未发送。请在渠道设置中确认模型支持图片，或移除图片后重试",
+                        )
+                    }
+                    return@launchRequest false
+                }
+            }
+            val appended = chatRepository.appendUserMessage(threadId, text, quoteId, pendingImages)
             if (appended.isFailure) {
+                attachmentStore.deleteAll(pendingImages.map { it.filePath })
                 _state.update {
                     it.copy(isGenerating = false, errorMessage = appended.exceptionOrNull()?.message ?: "发送失败", input = text)
                 }
@@ -344,7 +493,7 @@ class ChatViewModel @Inject constructor(
                     threadId = message.threadId,
                     senderType = message.senderType.name,
                     senderName = senderName,
-                    content = message.content,
+                    content = message.content.ifBlank { if (message.hasAttachments) "[图片]" else "" },
                 )
             }
             refreshFavorites()
@@ -357,6 +506,85 @@ class ChatViewModel @Inject constructor(
             val all = favoriteRepository.all()
             _state.update { it.copy(favoriteIds = all.associate { fav -> fav.messageId to fav.id }) }
         }
+    }
+
+    // ---- 语音（P2-02） ----
+
+    /** 点击麦克风：调用系统语音识别，结果追加到输入框；失败/不可用时提示并回退键盘。 */
+    fun startListening() {
+        if (_state.value.isListening || _state.value.isGenerating) return
+        _state.update { it.copy(isListening = true, errorMessage = null) }
+        viewModelScope.launch {
+            when (val result = sttProvider.listen()) {
+                is SttResult.Success -> {
+                    val existing = _state.value.input
+                    val merged = if (existing.isBlank()) result.text else existing.trimEnd() + " " + result.text
+                    _state.update { it.copy(isListening = false, input = merged) }
+                    draftValue = merged
+                }
+                is SttResult.Failed -> _state.update { it.copy(isListening = false, errorMessage = result.message) }
+                is SttResult.Unavailable -> _state.update { it.copy(isListening = false, errorMessage = "${result.reason}，已回退键盘输入") }
+                SttResult.Cancelled -> _state.update { it.copy(isListening = false) }
+            }
+        }
+    }
+
+    fun cancelListening() {
+        sttProvider.cancel()
+        _state.update { it.copy(isListening = false) }
+    }
+
+    /** 朗读一条消息（去掉 Markdown 标记后交给 TTS）；按当前角色/好友的声音配置。 */
+    fun speakMessage(message: Message) {
+        val speakerId = message.senderFriendId
+        val friend = if (_state.value.isGroup) _state.value.memberById(speakerId) else _state.value.friend
+        val profile = friend?.let { VoiceProfile.fromFriend(it) } ?: VoiceProfile()
+        val text = SpeechTextSanitizer.sanitize(message.content)
+        if (text.isBlank()) return
+        stopSpeaking()
+        _state.update { it.copy(isSpeaking = true) }
+        viewModelScope.launch {
+            when (val result = ttsProvider.speak(text, profile)) {
+                is TtsResult.Started -> {
+                    // 朗读时长按文本长度粗略估计，结束后恢复状态。
+                    val estimateMs = (text.length * 180L).coerceIn(2_000L, 60_000L)
+                    kotlinx.coroutines.delay(estimateMs)
+                    if (!ttsProvider.isSpeaking) {
+                        _state.update { it.copy(isSpeaking = false) }
+                    } else {
+                        waitUntilSpeechEnds()
+                    }
+                }
+                is TtsResult.Unavailable -> _state.update { it.copy(isSpeaking = false, errorMessage = result.reason) }
+                is TtsResult.Failed -> _state.update { it.copy(isSpeaking = false, errorMessage = result.message) }
+            }
+        }
+    }
+
+    private suspend fun waitUntilSpeechEnds() {
+        var waited = 0L
+        while (ttsProvider.isSpeaking && waited < 120_000L) {
+            kotlinx.coroutines.delay(300L)
+            waited += 300L
+        }
+        _state.update { it.copy(isSpeaking = false) }
+    }
+
+    fun stopSpeaking() {
+        ttsProvider.stop()
+        _state.update { it.copy(isSpeaking = false) }
+    }
+
+    /** 回复完成后按角色配置自动朗读（autoRead）；群聊只朗读最后一个完成回复的成员。 */
+    private fun maybeAutoSpeak(message: Message) {
+        if (message.senderType != MessageSender.FRIEND || message.content.isBlank()) return
+        if (!_state.value.isGroup) {
+            val friend = _state.value.friend ?: return
+            if (friend.autoRead) speakMessage(message)
+            return
+        }
+        val friend = _state.value.memberById(message.senderFriendId) ?: return
+        if (friend.autoRead) speakMessage(message)
     }
 
     // ---- 话题操作（P1-01） ----
@@ -427,7 +655,6 @@ class ChatViewModel @Inject constructor(
     fun exportCurrentThread(format: com.aichat.app.domain.export.ChatExporter.Format) {
         if (threadId.isBlank()) return
         viewModelScope.launch {
-            val thread = chatRepository.thread(threadId) ?: return@launch
             val entities = chatRepository.listMessageEntities(threadId)
             val exportable = com.aichat.app.domain.export.ChatExporter.exportableMessages(entities)
             val members = if (_state.value.isGroup) {
@@ -438,7 +665,7 @@ class ChatViewModel @Inject constructor(
                 _state.value.thread?.isTopic == true -> _state.value.thread?.title ?: "话题"
                 else -> _state.value.friend?.name ?: "聊天"
             }
-            val userName = _state.value.let { userPreferences.currentUserName() ?: "用户" }
+            val userName = userPreferences.currentUserName() ?: "用户"
             val content = com.aichat.app.domain.export.ChatExporter.export(
                 format = format,
                 title = title,
@@ -469,6 +696,70 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    // ---- 群聊增强（P2-03） ----
+
+    /** 修改群聊本轮最多回复人数（模型调用预算）；null 表示恢复默认。 */
+    fun setGroupMaxReply(limit: Int?) {
+        if (threadId.isBlank()) return
+        viewModelScope.launch {
+            val clean = limit?.takeIf { it > 0 }?.coerceAtMost(GroupRepository.MAX_REPLY_LIMIT)
+            groupRepository.setMaxReplyPerRound(threadId, clean)
+            _state.update {
+                it.copy(maxReplyPerRound = clean, thread = it.thread?.copy(maxReplyPerRound = clean))
+            }
+        }
+    }
+
+    /** 用户确认对无效 @ 改为全员回复。 */
+    fun sendAsEveryone() {
+        val text = _state.value.input.trim()
+        if (text.isEmpty() || threadId.isBlank()) return
+        val stripped = GroupReplyOrchestrator.stripMentions(text)
+        _state.update { it.copy(input = stripped, groupMentionNotice = null) }
+        send()
+    }
+
+    fun dismissGroupMentionNotice() = _state.update { it.copy(groupMentionNotice = null) }
+
+    /** 停止整轮群聊：取消当前生成任务，未开始的成员由取消逻辑停在原地。 */
+    fun stopGroupRound() = stop()
+
+    /** 跳过当前失败/待回答的成员（不再重试），并把剩余队列中下一个成员设为跳过。 */
+    fun skipGroupMember(friendId: String) {
+        val round = currentRound ?: return
+        val updated = GroupRoundTracker.markSkipped(round, friendId)
+        currentRound = updated
+        _state.update { it.copy(groupRound = updated) }
+        // 如果一个消息占位还是 STREAMING，标记为 STOPPED 让界面不再显示「正在输入」。
+        val messageId = updated.members.firstOrNull { it.friendId == friendId }?.messageId
+        if (messageId != null) {
+            viewModelScope.launch {
+                runCatching {
+                    chatRepository.markStopped(messageId, null, messageDao.findById(messageId)?.content.orEmpty(), null, true)
+                }
+            }
+        }
+    }
+
+    /** 单独重试某个失败/跳过成员：只重新请求该成员，不重跑整轮其他成员。 */
+    fun retryGroupMember(friendId: String) {
+        val round = currentRound ?: return
+        if (!GroupRoundTracker.canRetry(round, friendId)) return
+        if (_state.value.invalidThread) return
+        val requestId = UUID.randomUUID().toString()
+        if (!generationManager.tryAcquire(GenerationSnapshot(requestId = requestId, threadId = threadId))) return
+        pendingRetryTarget = friendId
+        val updated = GroupRoundTracker.prepareRetry(round, friendId, requestId)
+        currentRound = updated
+        _state.update { it.copy(groupRound = updated, errorMessage = null) }
+        launchRequest(requestId) {
+            val ok = runSingleGroupMember(friendId, round.userMessageId, requestId)
+            ok
+        }
+    }
+
+    // ---- 请求生命周期 ----
+
     /**
      * 统一的请求生命周期：占用资格 -> 准备（写用户消息/编辑/重新生成）-> 生成 -> 终态落库 -> 释放占用。
      * 任务跑在应用级作用域，页面销毁不取消；停止通过管理器取消句柄完成。
@@ -486,6 +777,8 @@ class ChatViewModel @Inject constructor(
             } finally {
                 withContext(NonCancellable) {
                     generationManager.release(threadId, requestId)
+                    pendingReplyGroupId = null
+                    pendingRetryTarget = null
                     _state.update {
                         it.copy(isGenerating = false, streamingMessageId = null, streamingContent = "", streamingReasoning = "")
                     }
@@ -502,6 +795,11 @@ class ChatViewModel @Inject constructor(
     }
 
     private suspend fun runGeneration(requestId: String) {
+        val retryTarget = pendingRetryTarget
+        if (retryTarget != null) {
+            // 单成员重试已在 launchRequest 的 prepare 中完成，这里直接跳过整轮编排。
+            return
+        }
         if (_state.value.isGroup) generateGroupReplies(requestId) else generatePrivateReply(requestId)
     }
 
@@ -524,6 +822,12 @@ class ChatViewModel @Inject constructor(
             return
         }
         val lastUser = effectiveHistory[lastUserIndex]
+        val config = chatRepository.modelConfig(ready.providerId, ready.model)
+        val gate = ModelConfig.visionGate(config)
+        val allAttachments = chatRepository.attachmentsFor(effectiveHistory.map { it.id })
+        val currentUserAttachments = if (gate.allowsVision()) {
+            chatRepository.loadAttachmentBytes(allAttachments[lastUser.id].orEmpty())
+        } else emptyList()
         val context = buildPrivateContext(
             friend = friend,
             ready = ready,
@@ -533,6 +837,9 @@ class ChatViewModel @Inject constructor(
             summaryCursor = cursorForContext,
             friendMemoryId = friend.id,
             shareMemories = thread?.shareMemories ?: true,
+            currentUserAttachments = currentUserAttachments,
+            attachmentsByMessage = allAttachments,
+            includeHistoryImages = thread?.includeHistoryImages ?: false,
         )
         streamOne(
             requestId = requestId,
@@ -553,6 +860,9 @@ class ChatViewModel @Inject constructor(
         summaryCursor: String?,
         friendMemoryId: String,
         shareMemories: Boolean = true,
+        currentUserAttachments: List<MessageContentCodec.AttachmentBytes> = emptyList(),
+        attachmentsByMessage: Map<String, List<AttachmentEntity>> = emptyMap(),
+        includeHistoryImages: Boolean = false,
     ): List<ChatMessage> {
         val config = chatRepository.modelConfig(ready.providerId, ready.model)
         val budget = ModelConfig.requestBudget(config)
@@ -567,6 +877,10 @@ class ChatViewModel @Inject constructor(
             userName = userPreferences.currentUserName(),
             budgetTokens = budget,
             summaryCursorId = summaryCursor,
+            currentUserAttachments = currentUserAttachments,
+            historyAttachments = attachmentsByMessage,
+            historyImageLoader = imageLoader,
+            includeHistoryImages = includeHistoryImages,
         ).messages
     }
 
@@ -579,7 +893,7 @@ class ChatViewModel @Inject constructor(
     // ---------- 群聊 ----------
 
     private suspend fun generateGroupReplies(requestId: String) {
-        val members = _state.value.groupMembers
+        val members = _state.value.groupMembers.ifEmpty { groupRepository.members(threadId) }
         if (members.isEmpty()) {
             _state.update { it.copy(errorMessage = "群聊里还没有成员") }
             return
@@ -589,48 +903,120 @@ class ChatViewModel @Inject constructor(
             _state.update { it.copy(errorMessage = "没有可回复的用户消息") }
             return
         }
-        val responders = GroupReplyOrchestrator.decideResponders(lastUser.content, members)
-        if (responders.isEmpty()) return
+        val plan = GroupReplyOrchestrator.planRound(lastUser.content, members, _state.value.maxReplyPerRound)
+        if (plan.invalidMention) {
+            // 显式 @ 了不存在的成员：不静默触发全员付费请求，提示用户确认。
+            _state.update { it.copy(groupMentionNotice = "没有找到被 @ 的成员，已暂不发送。可改为全员回复或修改 @ 对象。") }
+            return
+        }
+        if (plan.truncatedCount > 0) {
+            _state.update { it.copy(groupMentionNotice = "本轮还有 ${plan.truncatedCount} 位成员未回复（受每轮最多 ${plan.responders.size} 人限制）") }
+        }
+        val round = GroupRoundTracker.start(lastUser.id, lastUser.id, plan.responders.map { it.id })
+        currentRound = round
+        _state.update { it.copy(groupRound = round, groupMentionNotice = if (plan.truncatedCount > 0) it.groupMentionNotice else null, errorMessage = null) }
+        val anySuccess = runGroupResponders(plan.responders, requestId)
+        if (anySuccess) launchMaintenance(threadId)
+    }
+
+    /**
+     * 依次让本轮选定的成员发言；每个成员的回复各自成版本组（按发送者+成员），
+     * 单个失败/渠道未配置只记录该成员状态，不打断后续成员。
+     */
+    private suspend fun runGroupResponders(responders: List<Friend>, requestId: String): Boolean {
+        val lastUserMessageId = currentRound?.userMessageId
+        var anySuccess = false
+        for (member in responders) {
+            if (!coroutineContext.isActive) break
+            val ok = runSingleGroupMember(member.id, lastUserMessageId, requestId)
+            if (ok) anySuccess = true
+        }
+        return anySuccess
+    }
+
+    /**
+     * 让单个群成员针对当前最新用户消息生成一条回复。
+     * 返回是否成功（COMPLETE）；失败时在 groupRound 中记录该成员失败，供「跳过 / 单独重试」使用。
+     */
+    private suspend fun runSingleGroupMember(
+        friendId: String,
+        userMessageId: String?,
+        requestId: String,
+    ): Boolean {
+        val members = _state.value.groupMembers.ifEmpty { groupRepository.members(threadId) }
+        val member = members.firstOrNull { it.id == friendId }
+            ?: _state.value.memberById(friendId)
+            ?: chatRepository.friendById(friendId)
+        if (member == null) {
+            recordMemberFailure(friendId, "成员不存在")
+            return false
+        }
+        val ready = resolveReady(member)
+        if (ready == null) {
+            val reason = _state.value.errorMessage ?: "无法发言"
+            _state.update { it.copy(errorMessage = null) }
+            recordMemberFailure(friendId, reason)
+            return false
+        }
         val thread = chatRepository.thread(threadId)
         val summary = thread?.summary
         val summaryCursor = thread?.compressedUpToMessageId
         val userName = userPreferences.currentUserName()
-        var lastError: String? = null
-
-        for (member in responders) {
-            if (!coroutineContext.isActive) break
-            val ready = resolveReady(member)
-            if (ready == null) {
-                // 单个成员渠道/模型未配置：记录错误，继续后面的成员。
-                lastError = "成员「${member.name}」无法发言：${_state.value.errorMessage.orEmpty()}"
-                _state.update { it.copy(errorMessage = null) }
-                continue
-            }
-            // 每次发言前重读游标之后的历史，让后发言者能看到前面成员的回复；仍排除已摘要覆盖部分。
-            val history = chatRepository.contextHistory(threadId, summaryCursor, generateContextMessageLimit())
-                ?: messageDao.listRecentByThread(threadId, generateContextMessageLimit())
-            val config = chatRepository.modelConfig(ready.providerId, ready.model)
-            val budget = ModelConfig.requestBudget(config)
-            val recallBudget = (budget / 6).coerceAtMost(MemoryRecall.DEFAULT_BUDGET_TOKENS)
-            val context = GroupPromptBuilder.buildForMember(
-                speaker = member,
-                members = members,
-                history = history,
-                summary = summary,
-                memories = memoryRepository.recall(member.id, lastUser.content, budgetTokens = recallBudget),
-                userName = userName,
-                budgetTokens = budget,
-                summaryCursorId = summaryCursor,
+        val config = chatRepository.modelConfig(ready.providerId, ready.model)
+        val gate = ModelConfig.visionGate(config)
+        val budget = ModelConfig.requestBudget(config)
+        val recallBudget = (budget / 6).coerceAtMost(MemoryRecall.DEFAULT_BUDGET_TOKENS)
+        val history = chatRepository.contextHistory(threadId, summaryCursor, generateContextMessageLimit())
+            ?: messageDao.listRecentByThread(threadId, generateContextMessageLimit())
+        val attachments = chatRepository.attachmentsFor(history.map { it.id })
+        // 群聊里只有当前这轮用户消息的图片会被附带（且模型支持视觉时）。
+        val currentUser = history.lastOrNull { it.senderType == MessageSender.USER.name }
+        val currentUserMessageId = userMessageId ?: currentUser?.id
+        val effectiveAttachments = if (gate.allowsVision()) attachments else emptyMap()
+        val context = GroupPromptBuilder.buildForMember(
+            speaker = member,
+            members = members,
+            history = history,
+            summary = summary,
+            memories = memoryRepository.recall(member.id, currentUser?.content.orEmpty(), budgetTokens = recallBudget),
+            userName = userName,
+            budgetTokens = budget,
+            summaryCursorId = summaryCursor,
+            historyAttachments = effectiveAttachments,
+            historyImageLoader = imageLoader,
+            includeHistoryImages = thread?.includeHistoryImages ?: false,
+            currentImageMessageId = currentUserMessageId,
+        )
+        val result = streamOne(
+            requestId = requestId,
+            speaker = member,
+            ready = ready,
+            messages = context.messages,
+            replyGroupId = currentRound?.userMessageId,
+        )
+        if (result.success) {
+            val pendingMessageId = result.messageId
+            val updated = GroupRoundTracker.markCompleted(
+                currentRound ?: return true,
+                friendId,
+                messageId = pendingMessageId,
+                model = ready.model,
+                promptTokens = result.promptTokens,
+                completionTokens = result.completionTokens,
             )
-            streamOne(requestId = requestId, speaker = member, ready = ready, messages = context.messages)
-            val failure = _state.value.errorMessage
-            if (failure != null) {
-                // 单个成员失败不打断整轮，继续后面的成员。
-                lastError = failure
-                _state.update { it.copy(errorMessage = null) }
-            }
+            currentRound = updated
+            _state.update { it.copy(groupRound = updated) }
+        } else {
+            recordMemberFailure(friendId, result.error ?: _state.value.errorMessage ?: "生成失败")
         }
-        if (lastError != null) _state.update { it.copy(errorMessage = lastError) } else launchMaintenance(threadId)
+        return result.success
+    }
+
+    private fun recordMemberFailure(friendId: String, error: String) {
+        val round = currentRound ?: return
+        val updated = GroupRoundTracker.markFailed(round, friendId, error)
+        currentRound = updated
+        _state.update { it.copy(groupRound = updated) }
     }
 
     // ---------- 共用：解析渠道、流式生成一条消息 ----------
@@ -645,19 +1031,28 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    private data class StreamOutcome(
+        val success: Boolean,
+        val messageId: String? = null,
+        val promptTokens: Int? = null,
+        val completionTokens: Int? = null,
+        val error: String? = null,
+    )
+
+    /** 生成一条流式回复；返回是否正常完成及用量。 */
     private suspend fun streamOne(
         requestId: String,
         speaker: Friend,
         ready: ChatRepository.RuntimeResolution.Ready,
         messages: List<ChatMessage>,
         replyGroupId: String? = null,
-    ) {
+    ): StreamOutcome {
         // 重新生成时优先使用准备阶段指定的回复组；否则按会话最新用户消息分组。
         val groupId = replyGroupId ?: pendingReplyGroupId.also { pendingReplyGroupId = null }
         val pending = chatRepository.createPendingAssistant(threadId, speaker.id, ready.model, requestId, groupId)
         if (pending == null) {
             _state.update { it.copy(errorMessage = "会话不存在，无法发送消息") }
-            return
+            return StreamOutcome(success = false, error = "会话不存在")
         }
         val initialSnapshot = GenerationSnapshot(
             requestId = requestId,
@@ -673,6 +1068,14 @@ class ChatViewModel @Inject constructor(
                 streamingContent = "",
                 streamingReasoning = "",
             )
+        }
+        // 群聊：记录该成员进入「回答中」状态。
+        if (_state.value.isGroup) {
+            currentRound?.let { round ->
+                val updated = GroupRoundTracker.markStreaming(round, speaker.id, pending.id, ready.model)
+                currentRound = updated
+                _state.update { s -> s.copy(groupRound = updated) }
+            }
         }
         val request = ChatRequest(
             model = ready.model,
@@ -764,8 +1167,26 @@ class ChatViewModel @Inject constructor(
                         errorMessage = (outcome as? ReplyOutcome.Failed)?.message ?: it.errorMessage,
                     )
                 }
+                // 回复完成后按角色配置自动朗读；只朗读有实际内容的完整回复。
+                if (outcome is ReplyOutcome.Complete && outcome.content.isNotBlank()) {
+                    maybeAutoSpeak(
+                        Message(
+                            id = pending.id, threadId = pending.threadId, senderType = MessageSender.FRIEND,
+                            senderFriendId = speaker.id, content = outcome.content,
+                            status = MessageStatus.COMPLETE, createdAt = pending.createdAt,
+                        )
+                    )
+                }
             }
         }
+        val success = failure == null && !cancelled && !contentBuf.isEmpty()
+        return StreamOutcome(
+            success = success,
+            messageId = pending.id,
+            promptTokens = usage?.first,
+            completionTokens = usage?.second,
+            error = failure ?: if (!success && !cancelled) "模型没有返回内容" else null,
+        )
     }
 
     /**
@@ -794,6 +1215,10 @@ class ChatViewModel @Inject constructor(
     override fun onCleared() {
         // 不取消应用级生成任务：返回页面/重建后继续生成，由生成管理器持有。
         observers.forEach { it.cancel() }
+        stopSpeaking()
+        sttProvider.release()
+        // 未发送的图片草稿随页面销毁清理，避免占用私有目录。
+        _state.value.pendingAttachments.forEach { attachmentStore.delete(it.filePath) }
         super.onCleared()
     }
 
@@ -803,6 +1228,9 @@ class ChatViewModel @Inject constructor(
 
         /** 流式检查点写库间隔（约 2 秒）：进程被杀后恢复可保留已生成内容，又不逐 Token 写库。 */
         const val STREAMING_CHECKPOINT_INTERVAL_NANOS = 2_000_000_000L
+
+        /** 单条消息最多附带图片数。 */
+        const val MAX_PENDING_IMAGES = 4
 
         /** 上下文组装最多读取最近多少条消息；ContextBuilder 还会再按 token 预算裁剪。 */
         fun generateContextMessageLimit(): Int = 200

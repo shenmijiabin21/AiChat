@@ -15,9 +15,12 @@ import com.aichat.app.domain.model.ChatRequest
 import com.aichat.app.domain.model.ChatThread
 import com.aichat.app.domain.model.Friend
 import com.aichat.app.domain.model.Message
+import com.aichat.app.domain.model.MessageAttachment
+import com.aichat.app.domain.model.MessageContentType
 import com.aichat.app.domain.model.MessageSender
 import com.aichat.app.domain.model.MessageStatus
 import com.aichat.app.domain.model.ModelConfig
+import com.aichat.app.domain.model.PendingAttachment
 import com.aichat.app.domain.model.StreamEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -35,11 +38,16 @@ class ChatRepository @Inject constructor(
     private val modelConfigDao: ModelConfigDao,
     private val favoriteDao: com.aichat.app.data.local.FavoriteDao = com.aichat.app.data.local.FavoriteDaoStub,
     private val tx: TransactionRunner,
+    private val attachmentDao: com.aichat.app.data.local.AttachmentDao = com.aichat.app.data.local.AttachmentDaoStub,
+    private val attachmentStore: com.aichat.app.data.attachment.AttachmentStore? = null,
 ) {
     val threads: Flow<List<ChatThread>> = threadDao.observeAll().map { list -> list.map { it.toDomain() } }
 
     fun messages(threadId: String): Flow<List<Message>> =
-        messageDao.observeByThread(threadId).map { list -> list.map { it.toDomain() } }
+        messageDao.observeByThread(threadId).map { list ->
+            val attachments = attachmentDao.listByMessages(list.map { it.id }).groupBy { it.messageId }
+            list.map { entity -> entity.toDomain(attachments[entity.id].orEmpty()) }
+        }
 
     suspend fun thread(threadId: String): ChatThread? = threadDao.findById(threadId)?.toDomain()
 
@@ -119,25 +127,35 @@ class ChatRepository @Inject constructor(
 
     suspend fun setAccentColor(threadId: String, color: Int?) = threadDao.setAccentColor(threadId, color)
 
-    /** 删除话题：清空其消息、收藏与话题本身（主私聊与群聊不走此路径）。 */
+    suspend fun setIncludeHistoryImages(threadId: String, include: Boolean) =
+        threadDao.setIncludeHistoryImages(threadId, include)
+
+    /** 删除话题：清空其消息、收藏、附件与话题本身（主私聊与群聊不走此路径）。 */
     suspend fun deleteTopic(threadId: String) = tx.run {
         val thread = threadDao.findById(threadId) ?: return@run
         if (thread.kind != com.aichat.app.domain.model.ThreadKind.TOPIC) return@run
+        val attachmentPaths = attachmentDao.pathsByThread(threadId)
+        attachmentDao.deleteByThread(threadId)
         messageDao.deleteByThread(threadId)
         favoriteDao.deleteByThread(threadId)
         threadDao.delete(threadId)
+        // 事务提交后再清理文件，避免回滚时误删仍被引用的图片。
+        attachmentPaths.forEach { attachmentStore?.delete(it) }
     }
 
     /**
-     * 好友被删时清理其全部私聊线程与话题（主私聊 + TOPIC）的消息/收藏；
+     * 好友被删时清理其全部私聊线程与话题（主私聊 + TOPIC）的消息/收藏/附件；
      * 返回被清理的线程 id 列表，便于调用方清理各自独立背景等资源。
      */
     suspend fun deleteFriendThreads(friendId: String): List<String> = tx.run {
         val threads = threadDao.listByFriend(friendId)
         threads.forEach { thread ->
+            val attachmentPaths = attachmentDao.pathsByThread(thread.id)
+            attachmentDao.deleteByThread(thread.id)
             messageDao.deleteByThread(thread.id)
             favoriteDao.deleteByThread(thread.id)
             threadDao.delete(thread.id)
+            attachmentPaths.forEach { attachmentStore?.delete(it) }
         }
         threads.map { it.id }
     }
@@ -149,9 +167,31 @@ class ChatRepository @Inject constructor(
     /** 消息的 rowid（用于分页游标与定位跳转）；不存在返回 null。 */
     suspend fun rowIdOf(messageId: String): Long? = messageDao.rowIdOf(messageId)
 
-    suspend fun listMessages(threadId: String): List<Message> = messageDao.listByThread(threadId).map { it.toDomain() }
+    suspend fun listMessages(threadId: String): List<Message> = messageDao.listByThread(threadId).map {
+        it.toDomain(attachmentDao.listByMessage(it.id))
+    }
 
     suspend fun listMessageEntities(threadId: String): List<MessageEntity> = messageDao.listByThread(threadId)
+
+    /** 读取一条消息的全部附件元数据。 */
+    suspend fun attachmentsFor(messageId: String) = attachmentDao.listByMessage(messageId)
+
+    /** 读取多条消息的附件元数据，按消息分组。 */
+    suspend fun attachmentsFor(messageIds: Collection<String>): Map<String, List<com.aichat.app.data.local.AttachmentEntity>> {
+        if (messageIds.isEmpty()) return emptyMap()
+        return attachmentDao.listByMessages(messageIds.toList()).groupBy { it.messageId }
+    }
+
+    /** 把附件元数据与私有文件字节组装成请求内容块。 */
+    fun loadAttachmentBytes(attachments: List<com.aichat.app.data.local.AttachmentEntity>): List<com.aichat.app.domain.prompt.MessageContentCodec.AttachmentBytes> =
+        attachments.mapNotNull { entity ->
+            val bytes = attachmentStore?.readBytes(entity.filePath)
+            com.aichat.app.domain.prompt.MessageContentCodec.AttachmentBytes(entity.mimeType, entity.filePath, bytes)
+        }
+
+    /** 当前模型是否已明确配置为支持图片输入；null/false 均视为不可发送图片。 */
+    suspend fun visionGate(providerId: String?, modelId: String?): com.aichat.app.domain.model.VisionGate =
+        com.aichat.app.domain.model.ModelConfig.visionGate(modelConfig(providerId, modelId))
 
     /** 流式检查点：把已生成内容写入 STREAMING 消息，不改变终态；返回是否写入成功。 */
     suspend fun checkpointStreaming(messageId: String, content: String, reasoning: String?): Boolean =
@@ -183,21 +223,24 @@ class ChatRepository @Inject constructor(
     suspend fun setSummaryModel(threadId: String, providerId: String?, model: String?) =
         threadDao.setSummaryModel(threadId, providerId, model)
 
-    /** 追加用户消息：校验会话存在；同一事务内写消息并更新预览/已读。用户消息自成版本组。 */
+    /** 追加用户消息：校验会话存在；同一事务内写消息、附件并更新预览/已读。用户消息自成版本组。 */
     suspend fun appendUserMessage(
         threadId: String,
         content: String,
         quoteMessageId: String? = null,
+        attachments: List<PendingAttachment> = emptyList(),
     ): Result<Message> = tx.run {
         val thread = threadDao.findById(threadId)
             ?: return@run Result.failure(IllegalStateException("会话不存在：$threadId"))
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
+        val contentType = MessageContentType.of(content, attachments.size).name
         val entity = MessageEntity(
             id = id,
             threadId = threadId,
             senderType = MessageSender.USER.name,
             senderFriendId = null,
+            contentType = contentType,
             content = content,
             status = MessageStatus.COMPLETE.name,
             createdAt = now,
@@ -208,9 +251,24 @@ class ChatRepository @Inject constructor(
             quoteMessageId = quoteMessageId,
         )
         messageDao.upsert(entity)
-        threadDao.updatePreviewAndUnread(threadId, content.take(PreviewPolicy.PREVIEW_LENGTH), now, incrementUnread = false)
+        val saved = attachments.mapIndexed { index, pending ->
+            com.aichat.app.data.local.AttachmentEntity(
+                id = pending.id,
+                messageId = id,
+                mimeType = pending.mimeType,
+                filePath = pending.filePath,
+                width = pending.width,
+                height = pending.height,
+                sizeBytes = pending.sizeBytes,
+                status = "READY",
+                createdAt = now + index,
+            )
+        }
+        if (saved.isNotEmpty()) attachmentDao.upsertAll(saved)
+        val preview = PreviewPolicy.previewOf(entity) ?: "[图片]"
+        threadDao.updatePreviewAndUnread(threadId, preview, now, incrementUnread = false)
         threadDao.markRead(thread.id)
-        Result.success(entity.toDomain())
+        Result.success(entity.toDomain(saved))
     }
 
     suspend fun createPendingAssistant(
@@ -224,7 +282,7 @@ class ChatRepository @Inject constructor(
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
         val groupId = replyGroupId ?: latestUserGroupId(threadId) ?: id
-        val existingVariants = messageDao.listGroupBySender(groupId, MessageSender.FRIEND.name)
+        val existingVariants = messageDao.listGroupBySenderAndFriend(groupId, MessageSender.FRIEND.name, friendId)
         val nextIndex = MessageVersioning.nextVariantIndex(existingVariants)
         // 同组已有回复：新回复成为活跃版本，旧回复保留但不再进入上下文；没有回复时直接活跃。
         if (existingVariants.isNotEmpty()) messageDao.setActiveVariant(groupId, id)
@@ -303,7 +361,7 @@ class ChatRepository @Inject constructor(
     suspend fun switchVariant(messageId: String, direction: Int, threadId: String): Boolean = tx.run {
         val current = messageDao.findById(messageId) ?: return@run false
         val groupId = current.replyGroupId ?: current.id
-        val group = messageDao.listGroupBySender(groupId, current.senderType)
+        val group = messageDao.listGroupBySenderAndFriend(groupId, current.senderType, current.senderFriendId)
         val target = MessageVersioning.neighborVariant(group, messageId, direction) ?: return@run false
         messageDao.setActiveVariant(groupId, target.id)
         // 版本切换可能改变摘要覆盖范围内的内容，保守作废旧摘要。
@@ -318,13 +376,13 @@ class ChatRepository @Inject constructor(
     suspend fun activeVariantCount(messageId: String): Int {
         val message = messageDao.findById(messageId) ?: return 0
         val groupId = message.replyGroupId ?: message.id
-        return messageDao.listGroupBySender(groupId, message.senderType).size
+        return messageDao.listGroupBySenderAndFriend(groupId, message.senderType, message.senderFriendId).size
     }
 
-    /** 以消息为中心取出所在版本组（同发送者类型）与位置，用于版本切换与控制显示。 */
+    /** 以消息为中心取出所在版本组（同发送者类型 + 同一发言成员）与位置，用于版本切换与控制显示。 */
     suspend fun variantPosition(messageId: String): Pair<Int, Int>? {
         val message = messageDao.findById(messageId) ?: return null
-        val group = messageDao.listGroupBySender(message.replyGroupId ?: message.id, message.senderType)
+        val group = messageDao.listGroupBySenderAndFriend(message.replyGroupId ?: message.id, message.senderType, message.senderFriendId)
         val index = group.indexOfFirst { it.id == messageId }
         return if (index < 0) null else (index + 1) to group.size
     }
@@ -465,14 +523,18 @@ class ChatRepository @Inject constructor(
     }
 
     suspend fun deleteMessage(messageId: String, threadId: String) {
-        tx.run {
+        val removedPaths = tx.run {
             val existing = messageDao.findById(messageId)
             val cursor = threadDao.findById(threadId)?.compressedUpToMessageId
             val inCompressed = existing != null && messageDao.isInCompressedRange(threadId, messageId, cursor) > 0
+            val paths = attachmentDao.listByMessage(messageId).map { it.filePath }
+            attachmentDao.deleteByMessage(messageId)
             messageDao.delete(messageId)
             if (inCompressed) threadDao.clearSummary(threadId)
             rebuildPreview(threadId)
+            paths
         }
+        removedPaths.forEach { attachmentStore?.delete(it) }
     }
 
     /** 统一重建预览与未读：空会话清零未读；有消息时取有效最后一条。 */
@@ -505,13 +567,17 @@ class ChatRepository @Inject constructor(
     }
 
     suspend fun clearThread(threadId: String) {
-        tx.run {
+        val removedPaths = tx.run {
+            val paths = attachmentDao.pathsByThread(threadId)
+            attachmentDao.deleteByThread(threadId)
             messageDao.deleteByThread(threadId)
             threadDao.updatePreviewAndUnread(threadId, "", System.currentTimeMillis(), incrementUnread = false)
             threadDao.markRead(threadId)
             // 清空后旧摘要与压缩游标都不再有意义，一并清除。
             threadDao.clearSummary(threadId)
+            paths
         }
+        removedPaths.forEach { attachmentStore?.delete(it) }
     }
 
     suspend fun setPinned(threadId: String, pinned: Boolean) = threadDao.setPinned(threadId, pinned)
@@ -604,10 +670,11 @@ class ChatRepository @Inject constructor(
         summaryProviderId = summaryProviderId, summaryModel = summaryModel,
         kind = kind, parentThreadId = parentThreadId, archived = archived,
         shareMemories = shareMemories, draft = draft, backgroundRef = backgroundRef,
-        accentColor = accentColor, updatedAt = updatedAt,
+        accentColor = accentColor, updatedAt = updatedAt, maxReplyPerRound = maxReplyPerRound,
+        includeHistoryImages = includeHistoryImages,
     )
 
-    private fun MessageEntity.toDomain() = Message(
+    private fun MessageEntity.toDomain(attachments: List<com.aichat.app.data.local.AttachmentEntity> = emptyList()) = Message(
         id = id, threadId = threadId, senderType = MessageSender.fromName(senderType),
         senderFriendId = senderFriendId, contentType = contentType, content = content,
         attachmentsJson = attachmentsJson, reasoningContent = reasoningContent,
@@ -616,6 +683,12 @@ class ChatRepository @Inject constructor(
         requestId = requestId, updatedAt = updatedAt,
         replyGroupId = replyGroupId, variantIndex = variantIndex,
         activeVersion = activeVersion, quoteMessageId = quoteMessageId,
+        attachments = attachments.map { it.toDomain() },
+    )
+
+    private fun com.aichat.app.data.local.AttachmentEntity.toDomain() = MessageAttachment(
+        id = id, messageId = messageId, mimeType = mimeType, filePath = filePath,
+        width = width, height = height, sizeBytes = sizeBytes, status = status,
     )
 
     private fun com.aichat.app.data.local.ModelConfigEntity.toDomain() = ModelConfig(

@@ -87,6 +87,12 @@ interface ThreadDao {
     @Query("UPDATE threads SET accentColor = :color WHERE id = :threadId")
     suspend fun setAccentColor(threadId: String, color: Int?)
 
+    @Query("UPDATE threads SET includeHistoryImages = :include WHERE id = :threadId")
+    suspend fun setIncludeHistoryImages(threadId: String, include: Boolean)
+
+    @Query("UPDATE threads SET maxReplyPerRound = :limit WHERE id = :threadId")
+    suspend fun setMaxReplyPerRound(threadId: String, limit: Int?)
+
     @Query("DELETE FROM threads WHERE id = :threadId")
     suspend fun delete(threadId: String)
 

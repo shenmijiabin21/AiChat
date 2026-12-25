@@ -1,9 +1,14 @@
 package com.aichat.app.ui.chat
 
-import androidx.compose.foundation.Image
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -34,12 +40,14 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
@@ -48,6 +56,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Reply
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -81,13 +90,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import com.aichat.app.R
+import com.aichat.app.data.attachment.AttachmentRefs
 import com.aichat.app.data.avatar.AvatarRefs
 import com.aichat.app.data.datastore.AppSettings
+import com.aichat.app.domain.group.GroupMemberReplyStatus
+import com.aichat.app.domain.group.GroupMemberRoundState
 import com.aichat.app.domain.model.Friend
 import com.aichat.app.domain.model.Message
+import com.aichat.app.domain.model.MessageAttachment
 import com.aichat.app.domain.model.MessageSender
 import com.aichat.app.domain.model.MessageStatus
 import com.aichat.app.ui.components.FriendAvatar
@@ -138,6 +152,7 @@ fun ChatScreen(
     var showNewTopicDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var pendingDeleteTopic by remember { mutableStateOf(false) }
+    var showBudgetDialog by remember { mutableStateOf(false) }
     val glass = LocalGlassStyle.current
     val context = LocalContext.current
     // 话题可覆盖独立背景与强调色；未设置时跟随全局。
@@ -195,6 +210,24 @@ fun ChatScreen(
     // 会话独立背景选择器
     var showThreadTheme by remember { mutableStateOf(false) }
     var pickThreadBackground by remember { mutableStateOf(false) }
+    // 图片消息：从相册选图（可多选），压缩去 EXIF 后加入待发送预览。
+    val pickImagesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(4)
+    ) { uris -> uris.forEach { viewModel.addImage(it) } }
+    // 语音输入：点击麦克风时申请录音权限，授权后开始系统语音识别。
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.startListening()
+        else viewModel.cancelListening()
+    }
+    val startVoiceInput = {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) viewModel.startListening() else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    // 图片查看器：点击消息气泡里的图片放大查看。
+    var previewImage by remember { mutableStateOf<File?>(null) }
     val pickThreadBgLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -254,6 +287,8 @@ fun ChatScreen(
                 onExportMarkdown = { viewModel.exportCurrentThread(com.aichat.app.domain.export.ChatExporter.Format.MARKDOWN) },
                 onExportText = { viewModel.exportCurrentThread(com.aichat.app.domain.export.ChatExporter.Format.TEXT) },
                 onThreadTheme = { showThreadTheme = true },
+                onToggleHistoryImages = { viewModel.setIncludeHistoryImages(it) },
+                onOpenBudget = { showBudgetDialog = true },
             )
 
             if (state.invalidThread) {
@@ -263,6 +298,42 @@ fun ChatScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                 )
+            }
+
+            // 群聊：无效 @ 或超出本轮人数上限时提示，不静默触发意外调用。
+            state.groupMentionNotice?.let { notice ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .glass(RoundedCornerShape(20.dp), elevation = 0.dp)
+                        .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = notice,
+                        color = glass.textPrimary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (notice.contains("没有找到被 @")) {
+                        Text(
+                            text = "改为全员",
+                            color = glass.accent,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable { viewModel.sendAsEveryone() }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
+                    Text(
+                        text = "关闭",
+                        color = glass.textSecondary,
+                        modifier = Modifier
+                            .clickable { viewModel.dismissGroupMentionNotice() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
             }
 
             if (state.errorMessage != null) {
@@ -310,6 +381,9 @@ fun ChatScreen(
                         if (state.isGroup) state.memberById(message.senderFriendId) else state.friend
                     } else null
                     val showTime = shouldShowTime(messages, message)
+                    val roundState = if (state.isGroup && message.senderType == MessageSender.FRIEND) {
+                        state.groupRound?.members?.firstOrNull { it.friendId == message.senderFriendId }
+                    } else null
                     Column {
                         if (showTime) {
                             DayChip(formatDay(message.createdAt))
@@ -324,14 +398,35 @@ fun ChatScreen(
                             accent = effectiveAccent,
                             versionInfo = versionInfoOf(state, message),
                             isFavorite = state.favoriteIds.containsKey(message.id),
+                            isSpeaking = state.isSpeaking && state.streamingMessageId == null,
+                            memberRound = roundState,
+                            canRetryMember = state.isGroup && message.senderType == MessageSender.FRIEND &&
+                                state.groupRound?.let { round ->
+                                    round.members.firstOrNull { it.friendId == message.senderFriendId }?.status == GroupMemberReplyStatus.FAILED
+                                } == true,
                             onRegenerate = viewModel::regenerate,
                             onEdit = { viewModel.startEdit(message) },
                             onQuote = { viewModel.setReplyTo(message) },
                             onFavorite = { viewModel.toggleFavorite(message) },
                             onSwitchVariant = { direction -> viewModel.switchVariant(message.id, direction) },
+                            onSpeak = { viewModel.speakMessage(message) },
+                            onStopSpeak = { viewModel.stopSpeaking() },
+                            onRetryMember = { message.senderFriendId?.let(viewModel::retryGroupMember) },
+                            onSkipMember = { message.senderFriendId?.let(viewModel::skipGroupMember) },
+                            onOpenImage = { ref -> previewImage = AttachmentRefs.fileName(ref)?.let { File(File(context.filesDir, AttachmentRefs.DIR), it) } },
                         )
                     }
                 }
+            }
+
+            // 群聊本轮进度：各成员回答中/已完成/失败/跳过，可单独重试或跳过失败成员。
+            if (state.isGroup && state.groupRound != null) {
+                GroupRoundBar(
+                    round = state.groupRound!!,
+                    members = state.groupMembers,
+                    onRetry = viewModel::retryGroupMember,
+                    onSkip = viewModel::skipGroupMember,
+                )
             }
 
             state.replyTo?.let { quoted ->
@@ -372,6 +467,47 @@ fun ChatScreen(
                 }
             }
 
+            // 待发送图片预览：可逐张移除。
+            if (state.pendingAttachments.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.pendingAttachments.forEach { pending ->
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .glass(RoundedCornerShape(14.dp), elevation = 2.dp),
+                        ) {
+                            val file = remember(pending.filePath) {
+                                AttachmentRefs.fileName(pending.filePath)?.let { File(File(context.filesDir, AttachmentRefs.DIR), it) }
+                            }
+                            AsyncImage(
+                                model = file,
+                                contentDescription = "待发送图片",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable { viewModel.removePendingImage(pending.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "移除图片", tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
             ChatInputBar(
                 value = state.input,
                 editing = state.editingMessageId != null,
@@ -379,11 +515,42 @@ fun ChatScreen(
                 members = state.groupMembers,
                 onValueChange = viewModel::onInputChange,
                 isGenerating = state.isGenerating,
+                isListening = state.isListening,
+                isSpeaking = state.isSpeaking,
+                hasPendingImages = state.pendingAttachments.isNotEmpty(),
                 enabled = !state.invalidThread,
                 onSend = viewModel::send,
                 onStop = viewModel::stop,
                 onCancelEdit = viewModel::cancelEdit,
+                onPickImage = {
+                    pickImagesLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onStartVoice = startVoiceInput,
+                onCancelVoice = viewModel::cancelListening,
+                onStopSpeak = viewModel::stopSpeaking,
             )
+        }
+    }
+
+    // 图片大图查看：点击消息里的图片弹出，点击任意处关闭。
+    previewImage?.let { file ->
+        if (file.isFile) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.88f))
+                    .clickable { previewImage = null },
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(
+                    model = file,
+                    contentDescription = "查看图片",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                )
+            }
         }
     }
 
@@ -541,6 +708,48 @@ fun ChatScreen(
             confirmButton = { TextButton(onClick = { showThreadTheme = false }) { Text("关闭") } },
         )
     }
+
+    // 群聊每轮回复人数预算（模型调用次数）。
+    if (showBudgetDialog) {
+        val current = state.maxReplyPerRound ?: com.aichat.app.domain.group.GroupReplyOrchestrator.DEFAULT_MAX_REPLY_PER_ROUND
+        val options = listOf(1, 2, 3, 4, 6, 8)
+        AlertDialog(
+            onDismissRequest = { showBudgetDialog = false },
+            containerColor = glass.surfaceBottom,
+            title = { Text("每轮最多回复人数") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "群聊每轮会按此人数上限调用模型（@成员 时只算被 @ 的成员），超出上限的成员本轮不回复。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = glass.textSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll( rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        options.forEach { option ->
+                            val selected = current == option
+                            Text(
+                                text = option.toString(),
+                                color = if (selected) Color.White else glass.textPrimary,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier
+                                    .glass(RoundedCornerShape(14.dp), strong = true, elevation = 0.dp)
+                                    .then(if (selected) Modifier.background(glass.accent, RoundedCornerShape(14.dp)) else Modifier)
+                                    .clickable {
+                                        viewModel.setGroupMaxReply(option)
+                                        showBudgetDialog = false
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBudgetDialog = false }) { Text("关闭") } },
+        )
+    }
 }
 
 @Composable
@@ -662,6 +871,8 @@ private fun ChatTopBar(
     onExportMarkdown: () -> Unit = {},
     onExportText: () -> Unit = {},
     onThreadTheme: () -> Unit = {},
+    onToggleHistoryImages: (Boolean) -> Unit = {},
+    onOpenBudget: () -> Unit = {},
 ) {
     val glass = LocalGlassStyle.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -791,6 +1002,24 @@ private fun ChatTopBar(
                     },
                 )
                 DropdownMenuItem(
+                    text = { Text(if (state.includeHistoryImages) "历史图片：参与上下文（点击关闭）" else "历史图片：仅当前消息（点击开启）") },
+                    leadingIcon = { Icon(Icons.Filled.Image, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        onToggleHistoryImages(!state.includeHistoryImages)
+                    },
+                )
+                if (state.isGroup) {
+                    DropdownMenuItem(
+                        text = { Text("每轮最多回复人数：${state.maxReplyPerRound ?: com.aichat.app.domain.group.GroupReplyOrchestrator.DEFAULT_MAX_REPLY_PER_ROUND}") },
+                        leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenBudget()
+                        },
+                    )
+                }
+                DropdownMenuItem(
                     text = { Text("导出为 Markdown") },
                     leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
                     onClick = {
@@ -820,7 +1049,7 @@ private fun ChatTopBar(
 }
 
 private fun versionInfoOf(state: ChatUiState, message: Message): MessageVersionInfo? {
-    val key = "${message.replyGroupId ?: message.id}:${message.senderType.name}"
+    val key = versionKey(message)
     return state.versionsByGroup[key]?.takeIf { it.activeMessageId == message.id }
 }
 
@@ -981,17 +1210,26 @@ private fun MessageBubble(
     accent: Color = LocalGlassStyle.current.accent,
     versionInfo: MessageVersionInfo? = null,
     isFavorite: Boolean = false,
+    isSpeaking: Boolean = false,
+    memberRound: GroupMemberRoundState? = null,
+    canRetryMember: Boolean = false,
     onRegenerate: () -> Unit,
     onEdit: () -> Unit,
     onQuote: () -> Unit = {},
     onFavorite: () -> Unit = {},
     onSwitchVariant: (Int) -> Unit = {},
+    onSpeak: () -> Unit = {},
+    onStopSpeak: () -> Unit = {},
+    onRetryMember: () -> Unit = {},
+    onSkipMember: () -> Unit = {},
+    onOpenImage: (String) -> Unit = {},
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var menuOpen by remember { mutableStateOf(false) }
     val isUser = message.senderType == MessageSender.USER
     val glass = LocalGlassStyle.current
+    val context = LocalContext.current
     val bubbleShape = RoundedCornerShape(
         topStart = if (isUser) 20.dp else 6.dp,
         topEnd = if (isUser) 6.dp else 20.dp,
@@ -1045,6 +1283,14 @@ private fun MessageBubble(
                     .clickable { menuOpen = true },
             ) {
                 Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp)) {
+                    // 图片附件：最多两列排列，点击放大查看；文件缺失显示占位。
+                    if (message.attachments.isNotEmpty()) {
+                        AttachmentGrid(
+                            attachments = message.attachments,
+                            onOpenImage = onOpenImage,
+                        )
+                        if (message.content.isNotEmpty()) Spacer(Modifier.height(6.dp))
+                    }
                     if (!message.reasoningContent.isNullOrBlank()) {
                         Text(
                             text = message.reasoningContent,
@@ -1096,6 +1342,46 @@ private fun MessageBubble(
                             text = message.errorMessage ?: "生成被中断，可手动重试",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isUser) Color.White.copy(alpha = 0.85f) else glass.textSecondary,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    // 群聊成员失败：提供单独重试 / 跳过，不重跑整轮。
+                    if (memberRound?.status == GroupMemberReplyStatus.FAILED) {
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = memberRound.errorMessage ?: "该成员回复失败",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = glass.danger,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (canRetryMember) {
+                                Text(
+                                    text = "单独重试",
+                                    color = glass.accent,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clickable { onRetryMember() }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                                Text(
+                                    text = "跳过",
+                                    color = glass.textSecondary,
+                                    modifier = Modifier
+                                        .clickable { onSkipMember() }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (memberRound?.status == GroupMemberReplyStatus.SKIPPED) {
+                        Text(
+                            text = "已跳过该成员",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = glass.textSecondary,
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
@@ -1203,6 +1489,16 @@ private fun MessageBubble(
                         onQuote()
                     },
                 )
+                if (!isUser && message.content.isNotBlank() && message.status != MessageStatus.STREAMING) {
+                    DropdownMenuItem(
+                        text = { Text(if (isSpeaking) "停止朗读" else "朗读") },
+                        leadingIcon = { Icon(Icons.Filled.VolumeUp, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            if (isSpeaking) onStopSpeak() else onSpeak()
+                        },
+                    )
+                }
                 if (!isUser && message.status != MessageStatus.STREAMING) {
                     DropdownMenuItem(
                         text = { Text("重新生成") },
@@ -1276,10 +1572,17 @@ private fun ChatInputBar(
     members: List<Friend>,
     onValueChange: (String) -> Unit,
     isGenerating: Boolean,
+    isListening: Boolean = false,
+    isSpeaking: Boolean = false,
+    hasPendingImages: Boolean = false,
     enabled: Boolean = true,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onCancelEdit: () -> Unit,
+    onPickImage: () -> Unit = {},
+    onStartVoice: () -> Unit = {},
+    onCancelVoice: () -> Unit = {},
+    onStopSpeak: () -> Unit = {},
 ) {
     var mentionMenu by remember { mutableStateOf(false) }
     val glass = LocalGlassStyle.current
@@ -1302,11 +1605,42 @@ private fun ChatInputBar(
                 TextButton(onClick = onCancelEdit) { Text("取消") }
             }
         }
+        // 朗读状态提示条：正在朗读时提供停止按钮。
+        if (isSpeaking) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .glass(RoundedCornerShape(18.dp), elevation = 0.dp)
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.VolumeUp, contentDescription = null, tint = glass.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "正在朗读…",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = glass.accent,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onStopSpeak) { Text("停止朗读") }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 回形针入口：群聊时打开 @ 成员选择
+            // 图片入口：选择图片（最多 4 张），发送前预览可移除。
+            if (!isGenerating && !editing) {
+                com.aichat.app.ui.GlassIconButton(
+                    onClick = onPickImage,
+                    icon = Icons.Filled.Image,
+                    contentDescription = "添加图片",
+                    tint = if (hasPendingImages) glass.accent else glass.textPrimary,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            // 群聊 @ 成员入口：稳定绑定成员 id，同名/长名按最长匹配。
             if (isGroup && !isGenerating) {
                 Box {
                     com.aichat.app.ui.GlassIconButton(
@@ -1359,6 +1693,7 @@ private fun ChatInputBar(
                             if (value.isEmpty()) {
                                 Text(
                                     text = when {
+                                        isListening -> "正在聆听…"
                                         editing -> "修改后重新发送…"
                                         isGroup -> "发消息…（@成员 可指定谁回复）"
                                         else -> "输入消息…"
@@ -1372,12 +1707,28 @@ private fun ChatInputBar(
                         }
                     },
                 )
-                Icon(
-                    Icons.Filled.Mic,
-                    contentDescription = null,
-                    tint = glass.textSecondary.copy(alpha = 0.7f),
-                    modifier = Modifier.padding(end = 8.dp).size(20.dp),
-                )
+                // 语音输入：点击开始识别，识别中点击可取消。
+                IconButton(
+                    onClick = { if (isListening) onCancelVoice() else onStartVoice() },
+                    enabled = !isGenerating && !editing,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    if (isListening) {
+                        Icon(
+                            Icons.Filled.Stop,
+                            contentDescription = "取消语音输入",
+                            tint = glass.danger,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Mic,
+                            contentDescription = "语音输入",
+                            tint = glass.textSecondary.copy(alpha = 0.75f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(8.dp))
             if (isGenerating) {
@@ -1392,7 +1743,7 @@ private fun ChatInputBar(
                     Icon(Icons.Filled.Stop, contentDescription = "停止生成", tint = Color.White)
                 }
             } else {
-                val sendEnabled = enabled && value.isNotBlank()
+                val sendEnabled = enabled && (value.isNotBlank() || hasPendingImages)
                 IconButton(
                     onClick = onSend,
                     enabled = sendEnabled,
@@ -1418,5 +1769,123 @@ private fun ChatInputBar(
                 }
             }
         }
+    }
+}
+
+/** 消息里的图片附件网格：1 张单列，2–4 张两列；点击放大查看。 */
+@Composable
+private fun AttachmentGrid(
+    attachments: List<MessageAttachment>,
+    onOpenImage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val glass = LocalGlassStyle.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        attachments.chunked(2).forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                rowItems.forEach { attachment ->
+                    val file = remember(attachment.filePath) {
+                        AttachmentRefs.fileName(attachment.filePath)?.let { File(File(context.filesDir, AttachmentRefs.DIR), it) }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (attachments.size == 1) 190.dp else 118.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(glass.surfaceTop.copy(alpha = 0.4f))
+                            .clickable(enabled = file?.isFile == true) { onOpenImage(attachment.filePath) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (file != null && file.isFile) {
+                            AsyncImage(
+                                model = file,
+                                contentDescription = "图片消息",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text(
+                                "图片已清理",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = glass.textSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 群聊本轮进度条：展示各成员状态与用量汇总，失败/跳过的成员可单独重试。 */
+@Composable
+private fun GroupRoundBar(
+    round: com.aichat.app.domain.group.GroupRoundSummary,
+    members: List<Friend>,
+    onRetry: (String) -> Unit,
+    onSkip: (String) -> Unit,
+) {
+    val glass = LocalGlassStyle.current
+    val nameById = members.associate { it.id to it.name }
+    val usage = if (round.hasAnyUsage) {
+        "用量：输入 ${round.totalPromptTokens} / 输出 ${round.totalCompletionTokens} tokens（部分成员未报告）"
+    } else {
+        "用量：未知"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .glass(RoundedCornerShape(18.dp), elevation = 0.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "本轮群聊：完成 ${round.completedCount} · 失败 ${round.failedCount} · 跳过 ${round.skippedCount}" +
+                if (round.pendingCount + round.streamingCount > 0) " · 进行中 ${round.pendingCount + round.streamingCount}" else "",
+            style = MaterialTheme.typography.labelMedium,
+            color = glass.textPrimary,
+        )
+        round.members.forEach { member ->
+            val name = nameById[member.friendId] ?: "成员"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(name, style = MaterialTheme.typography.labelSmall, color = glass.textPrimary, modifier = Modifier.weight(1f))
+                when (member.status) {
+                    GroupMemberReplyStatus.COMPLETED -> {
+                        val tokens = if (member.hasUsage) " · ${member.promptTokens ?: 0}/${member.completionTokens ?: 0} tok" else ""
+                        Text("已完成$tokens", style = MaterialTheme.typography.labelSmall, color = glass.success)
+                    }
+                    GroupMemberReplyStatus.STREAMING -> Text("回复中…", style = MaterialTheme.typography.labelSmall, color = glass.accent)
+                    GroupMemberReplyStatus.PENDING -> Text("未开始", style = MaterialTheme.typography.labelSmall, color = glass.textSecondary)
+                    GroupMemberReplyStatus.FAILED -> {
+                        Text("失败", style = MaterialTheme.typography.labelSmall, color = glass.danger)
+                        Text(
+                            "重试",
+                            color = glass.accent,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable { onRetry(member.friendId) }.padding(horizontal = 4.dp),
+                        )
+                        Text(
+                            "跳过",
+                            color = glass.textSecondary,
+                            modifier = Modifier.clickable { onSkip(member.friendId) }.padding(horizontal = 4.dp),
+                        )
+                    }
+                    GroupMemberReplyStatus.SKIPPED -> {
+                        Text("已跳过", style = MaterialTheme.typography.labelSmall, color = glass.textSecondary)
+                        Text(
+                            "重试",
+                            color = glass.accent,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable { onRetry(member.friendId) }.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Text(usage, style = MaterialTheme.typography.labelSmall, color = glass.textSecondary)
     }
 }

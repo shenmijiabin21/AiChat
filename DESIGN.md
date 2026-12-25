@@ -4,17 +4,19 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | v0.5（P1 实现进度更新） |
+| 文档版本 | v0.6（P2 实现进度更新） |
 | 更新日期 | 2026-12-25 |
 | 工程位置 | `D:\project\AiChat` |
 | 产品定位 | 个人自用，不运营、不上架应用商店 |
 | 客户端 | Android 原生 / Kotlin / Jetpack Compose |
-| 审查基线 | Git main，HEAD `d6290db`，含工作区未提交源码 |
-| 当前应用版本 | `0.3.0`（versionCode=3；P1-01～P1-05 已实现，待真机验收） |
+| 审查基线 | Git main，HEAD `fabd65a`，含 v0.4.0 工作区源码 |
+| 当前应用版本 | `0.4.0`（versionCode=4；P2-01～P2-03 已实现，待真机验收） |
 
 > v0.2.0 实现记录（2026-12-25）：P0-01 应用级 `ChatGenerationManager`、消息 `requestId`/终态单次写入、`STREAMING` 检查点、进程恢复 `INTERRUPTED`；P0-02 预览/未读统一事务与 `PreviewPolicy`；P0-03 动态预算、游标后历史、增量摘要与群聊专用摘要模型、记忆召回、删除三项选择；P0-04 Room v6 迁移与 schema 导出、事务化导入、ZIP 媒体备份/恢复、备份校验；P0-05 主机级明文策略、`ModelConfig` 能力表与渠道配置 UI、MockWebServer 边界用例。单元测试 128 项通过。
 >
 > v0.3.0 实现记录（2026-12-25）：P1-01 会话 `kind/PRIMARY/TOPIC`、话题新建/切换/重命名/归档/删除、共享记忆开关、输入草稿；P1-02 消息版本分支（`replyGroupId`/`variantIndex`/`activeVersion` + 左右切换，编辑与重新生成保留旧版本）、消息级 LIKE 搜索与分页/日期筛选/跳转定位、收藏消息页、引用回复；P1-03 全局/好友记忆作用域与重要度、回忆预算与去重、好友克隆与单角色配置导出/导入、可视化人设字段；P1-04 会话独立背景/强调色、低性能模式关闭背景模糊；P1-05 会话 Markdown/TXT 导出、PBKDF2+AES-GCM 加密备份、版本升至 0.3.0。Room v7 迁移与 schema。单元测试 159 项通过。
+>
+> v0.4.0 实现记录（2026-12-25）：P2-01 图片消息：`AttachmentEntity`/`AttachmentDao` 表（Room v8），`AttachmentStore` 选图后按 EXIF 旋转、最长边 1280px 重新压缩去 EXIF 存私有目录，`MessageContentType`（TEXT/IMAGE/MIXED）与 `Message.attachments`；`MessageContentCodec` 请求时才编码 base64，历史图片默认不重复上传（可按会话开启 `includeHistoryImages`），`ModelConfig.visionGate` 在发送前门控（未知/不支持时不发送并允许回退）；聊天页选图/预览/移除/大图查看、图片占位；备份 schema v4 与 ZIP 附件媒体恢复。P2-02 语音：`SystemSttProvider`（系统 SpeechRecognizer，仅点击麦克风时申请录音权限，失败回退键盘）、`SystemTtsProvider`（系统 TextToSpeech，按语言/音色/语速朗读、可停止）、`SpeechTextSanitizer` 去除 Markdown 后朗读、好友编辑页角色专属声音配置与自动朗读、消息气泡朗读/停止。P2-03 群聊增强：`GroupReplyOrchestrator.planRound` 稳定 id 绑定 @（同名都命中、无效 @ 不触发全员调用）、每群 `maxReplyPerRound` 模型调用预算、`GroupRoundTracker` 跳过/单独重试失败成员、各模型用量汇总（缺失标未知）、`GroupPromptBuilder` 附带当前轮用户图片。Room v7→v8 迁移与 schema；版本升至 0.4.0（versionCode=4）。单元测试 203 项通过。
 
 ## 1. 产品定位与不可变约束
 

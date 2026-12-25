@@ -39,4 +39,8 @@ data class ThreadEntity(
     /** 独立强调色（ARGB 整数）；null 表示跟随全局。 */
     val accentColor: Int? = null,
     val updatedAt: Long = createdAt,
+    /** 群聊本轮最多回复人数（模型调用预算）；null 使用默认值。 */
+    val maxReplyPerRound: Int? = null,
+    /** 是否把历史消息中的图片附带给模型；默认 false，避免重复上传历史图片。 */
+    val includeHistoryImages: Boolean = false,
 )

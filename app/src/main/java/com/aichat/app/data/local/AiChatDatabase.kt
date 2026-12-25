@@ -14,8 +14,9 @@ import androidx.room.TypeConverters
         GroupMemberEntity::class,
         ModelConfigEntity::class,
         FavoriteEntity::class,
+        AttachmentEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(Converter::class)
@@ -28,4 +29,5 @@ abstract class AiChatDatabase : RoomDatabase() {
     abstract fun groupMemberDao(): GroupMemberDao
     abstract fun modelConfigDao(): ModelConfigDao
     abstract fun favoriteDao(): FavoriteDao
+    abstract fun attachmentDao(): AttachmentDao
 }

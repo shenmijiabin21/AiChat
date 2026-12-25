@@ -94,6 +94,9 @@ object AppModule {
     fun provideFavoriteDao(db: AiChatDatabase): com.aichat.app.data.local.FavoriteDao = db.favoriteDao()
 
     @Provides
+    fun provideAttachmentDao(db: AiChatDatabase): com.aichat.app.data.local.AttachmentDao = db.attachmentDao()
+
+    @Provides
     @Singleton
     fun provideOpenAiCompatApi(client: OpenAiCompatClient): OpenAiCompatApi = client
 
@@ -112,6 +115,22 @@ object AppModule {
     @Provides
     @Singleton
     fun provideBackupMediaStore(store: com.aichat.app.data.repository.AppFilesBackupMediaStore): com.aichat.app.data.repository.BackupMediaStore = store
+
+    @Provides
+    @Singleton
+    fun provideAttachmentFileChecker(store: com.aichat.app.data.attachment.AttachmentStore): com.aichat.app.data.attachment.AttachmentFileChecker = store
+
+    @Provides
+    @Singleton
+    fun provideAttachmentFileStore(store: com.aichat.app.data.attachment.AttachmentStore): com.aichat.app.data.attachment.AttachmentFileStore = store
+
+    @Provides
+    @Singleton
+    fun provideTtsProvider(provider: com.aichat.app.data.voice.SystemTtsProvider): com.aichat.app.domain.voice.TtsProvider = provider
+
+    @Provides
+    @Singleton
+    fun provideSttProvider(provider: com.aichat.app.data.voice.SystemSttProvider): com.aichat.app.domain.voice.SttProvider = provider
 
     @Provides
     @Singleton

@@ -1,6 +1,7 @@
 package com.aichat.app.data.repository
 
 import android.content.Context
+import com.aichat.app.data.attachment.AttachmentRefs
 import com.aichat.app.data.avatar.AvatarRefs
 import com.aichat.app.data.background.BackgroundRefs
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -25,6 +26,7 @@ class AppFilesBackupMediaStore @Inject constructor(
         val dir = when {
             AvatarRefs.isImageRef(path) -> File(context.filesDir, AvatarRefs.DIR)
             BackgroundRefs.isImageRef(path) -> File(context.filesDir, BackgroundRefs.DIR)
+            AttachmentRefs.isAttachmentRef(path) -> File(context.filesDir, AttachmentRefs.DIR)
             else -> return null
         }
         val name = path.substringAfter('/')

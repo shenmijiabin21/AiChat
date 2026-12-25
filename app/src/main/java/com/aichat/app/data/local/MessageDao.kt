@@ -62,10 +62,22 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE replyGroupId = :groupId AND senderType = :senderType ORDER BY variantIndex ASC, createdAt ASC, rowid ASC")
     suspend fun listGroupBySender(groupId: String, senderType: String): List<MessageEntity>
 
-    /** 消息版本切换：只在同一回复组、同一发送者类型内生效，保证用户消息与 AI 回复各自只有一个 activeVersion。 */
+    /** 同一回复组内某一发送者 + 发言成员的版本：群聊里各成员的回复各自成组，互不顶替。 */
+    @Query(
+        "SELECT * FROM messages WHERE replyGroupId = :groupId AND senderType = :senderType " +
+            "AND COALESCE(senderFriendId, '') = COALESCE(:senderFriendId, '') " +
+            "ORDER BY variantIndex ASC, createdAt ASC, rowid ASC"
+    )
+    suspend fun listGroupBySenderAndFriend(groupId: String, senderType: String, senderFriendId: String?): List<MessageEntity>
+
+    /**
+     * 消息版本切换：只在同一回复组、同一发送者类型、同一发言成员内生效，
+     * 保证用户消息与 AI 回复各自只有一个 activeVersion，群聊不同成员互不影响。
+     */
     @Query(
         "UPDATE messages SET activeVersion = CASE WHEN id = :activeId THEN 1 ELSE 0 END " +
-            "WHERE replyGroupId = :groupId AND senderType = (SELECT senderType FROM messages WHERE id = :activeId)"
+            "WHERE replyGroupId = :groupId AND senderType = (SELECT senderType FROM messages WHERE id = :activeId) " +
+            "AND COALESCE(senderFriendId, '') = (SELECT COALESCE(senderFriendId, '') FROM messages WHERE id = :activeId)"
     )
     suspend fun setActiveVariant(groupId: String, activeId: String)
 
