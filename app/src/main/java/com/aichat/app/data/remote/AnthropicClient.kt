@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,7 +17,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -76,12 +76,12 @@ class AnthropicClient @Inject constructor(
 
                             when (root["type"]?.jsonPrimitive?.contentOrNull) {
                                 "message_start" -> {
-                                    root["message"]?.jsonObject?.get("usage")?.jsonObject
+                                    root["message"].objectOrNull()?.get("usage").objectOrNull()
                                         ?.get("input_tokens")?.jsonPrimitive?.intOrNull
                                         ?.let { inputTokens = it }
                                 }
                                 "content_block_delta" -> {
-                                    val delta = root["delta"]?.jsonObject ?: return@collect
+                                    val delta = root["delta"].objectOrNull() ?: return@collect
                                     when (delta["type"]?.jsonPrimitive?.contentOrNull) {
                                         "text_delta" -> delta["text"]?.jsonPrimitive?.contentOrNull
                                             ?.let { emit(StreamEvent.ContentDelta(it)) }
@@ -90,16 +90,16 @@ class AnthropicClient @Inject constructor(
                                     }
                                 }
                                 "message_delta" -> {
-                                    val stopReason = root["delta"]?.jsonObject
+                                    val stopReason = root["delta"].objectOrNull()
                                         ?.get("stop_reason")?.let { it as? JsonPrimitive }?.contentOrNull
-                                    val outputTokens = root["usage"]?.jsonObject
+                                    val outputTokens = root["usage"].objectOrNull()
                                         ?.get("output_tokens")?.jsonPrimitive?.intOrNull
                                     if (outputTokens != null) emit(StreamEvent.Usage(inputTokens, outputTokens))
                                     if (stopReason != null) emit(StreamEvent.Done(stopReason))
                                 }
                                 "message_stop" -> emit(StreamEvent.Done(null))
                                 "error" -> {
-                                    val error = root["error"]?.jsonObject
+                                    val error = root["error"].objectOrNull()
                                     val message = error?.get("message")?.jsonPrimitive?.contentOrNull ?: "模型返回错误"
                                     val code = error?.get("code")?.let { it as? JsonPrimitive }?.contentOrNull?.toIntOrNull()
                                     emit(StreamEvent.Failed(code, message))
@@ -120,14 +120,14 @@ class AnthropicClient @Inject constructor(
             emit(StreamEvent.Failed(null, "无法解析响应"))
             return
         }
-        root["content"]?.jsonArray?.forEach { block ->
+        root["content"].arrayOrNull()?.forEach { block ->
             val obj = block as? JsonObject ?: return@forEach
             when (obj["type"]?.jsonPrimitive?.contentOrNull) {
                 "text" -> obj["text"]?.jsonPrimitive?.contentOrNull?.let { emit(StreamEvent.ContentDelta(it)) }
                 "thinking" -> obj["thinking"]?.jsonPrimitive?.contentOrNull?.let { emit(StreamEvent.ReasoningDelta(it)) }
             }
         }
-        val usage = root["usage"]?.jsonObject
+        val usage = root["usage"].objectOrNull()
         val input = usage?.get("input_tokens")?.jsonPrimitive?.intOrNull
         val output = usage?.get("output_tokens")?.jsonPrimitive?.intOrNull
         if (input != null && output != null) emit(StreamEvent.Usage(input, output))
@@ -145,16 +145,19 @@ class AnthropicClient @Inject constructor(
             .header("anthropic-version", ANTHROPIC_VERSION)
             .get()
             .build()
-        return when (val result = httpClient.executeChecked { request }) {
-            is RemoteResult.Failure -> result
-            is RemoteResult.Success -> {
-                val raw = result.value.use { it.body.string() }
-                val parsed = runCatching {
-                    val root = JsonLenient.parseToJsonElement(raw).jsonObject
-                    val data = root["data"]?.jsonArray ?: JsonArray(emptyList())
-                    data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }.sorted()
-                }.getOrElse { emptyList() }
-                RemoteResult.Success(parsed)
+        // 阻塞的 OkHttp 调用与响应体读取都放到 IO 线程：测试连接从 viewModelScope（主线程）调用。
+        return withContext(Dispatchers.IO) {
+            when (val result = httpClient.executeChecked { request }) {
+                is RemoteResult.Failure -> result
+                is RemoteResult.Success -> {
+                    val raw = result.value.use { it.body.string() }
+                    val parsed = runCatching {
+                        val root = JsonLenient.parseToJsonElement(raw).jsonObject
+                        val data = root["data"].arrayOrNull() ?: JsonArray(emptyList())
+                        data.mapNotNull { it.objectOrNull()?.get("id")?.jsonPrimitive?.contentOrNull }.sorted()
+                    }.getOrElse { emptyList() }
+                    RemoteResult.Success(parsed)
+                }
             }
         }
     }

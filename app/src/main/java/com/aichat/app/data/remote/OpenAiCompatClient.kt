@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,7 +17,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -86,13 +86,13 @@ class OpenAiCompatClient @Inject constructor(
 
     private suspend fun kotlinx.coroutines.flow.FlowCollector<StreamEvent>.emitAllNonStream(raw: String) {
         val root = runCatching { JsonLenient.parseToJsonElement(raw).jsonObject }.getOrNull()
-        val choice = root?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
-        val message = choice?.get("message")?.jsonObject
+        val choice = root?.get("choices").arrayOrNull()?.firstOrNull().objectOrNull()
+        val message = choice?.get("message").objectOrNull()
         val content = message?.get("content")?.jsonPrimitive?.contentOrNull
         if (content != null) emit(StreamEvent.ContentDelta(content))
         val reasoning = message?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
         if (reasoning != null) emit(StreamEvent.ReasoningDelta(reasoning))
-        val usage = root?.get("usage")?.jsonObject
+        val usage = root?.get("usage").objectOrNull()
         if (usage != null) {
             val prompt = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull
             val completion = usage["completion_tokens"]?.jsonPrimitive?.intOrNull
@@ -111,20 +111,21 @@ class OpenAiCompatClient @Inject constructor(
             emit(StreamEvent.Failed(code, message))
             return
         }
-        val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return
-        val delta = choice["delta"]?.jsonObject
+        // 最后一个分片可能用空 choices 携带 usage，所以 choices 缺失时不能直接返回。
+        val choice = root["choices"].arrayOrNull()?.firstOrNull().objectOrNull()
+        val delta = choice?.get("delta").objectOrNull()
         val content = delta?.get("content")?.jsonPrimitive?.contentOrNull
         if (!content.isNullOrEmpty()) emit(StreamEvent.ContentDelta(content))
         val reasoning = delta?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
             ?: delta?.get("reasoning")?.jsonPrimitive?.contentOrNull
         if (!reasoning.isNullOrEmpty()) emit(StreamEvent.ReasoningDelta(reasoning))
-        val usage = root["usage"]?.jsonObject
+        val usage = root["usage"].objectOrNull()
         if (usage != null) {
             val prompt = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull
             val completion = usage["completion_tokens"]?.jsonPrimitive?.intOrNull
             if (prompt != null && completion != null) emit(StreamEvent.Usage(prompt, completion))
         }
-        val finishReason = choice["finish_reason"]?.let { it as? JsonPrimitive }?.contentOrNull
+        val finishReason = choice?.get("finish_reason")?.let { it as? JsonPrimitive }?.contentOrNull
         if (finishReason != null) emit(StreamEvent.Done(finishReason))
     }
 
@@ -140,18 +141,21 @@ class OpenAiCompatClient @Inject constructor(
             .header("Authorization", "Bearer ${provider.apiKey}")
             .get()
             .build()
-        return when (val result = httpClient.executeChecked { request }) {
-            is RemoteResult.Failure -> result
-            is RemoteResult.Success -> {
-                val response = result.value
-                val raw = response.use { it.body.string() }
-                val parsed = runCatching {
-                    val root = JsonLenient.parseToJsonElement(raw).jsonObject
-                    val data = root["data"]?.jsonArray ?: JsonArray(emptyList())
-                    data.mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
-                        .sorted()
-                }.getOrElse { emptyList() }
-                RemoteResult.Success(parsed)
+        // 阻塞的 OkHttp 调用与响应体读取都放到 IO 线程：测试连接从 viewModelScope（主线程）调用。
+        return withContext(Dispatchers.IO) {
+            when (val result = httpClient.executeChecked { request }) {
+                is RemoteResult.Failure -> result
+                is RemoteResult.Success -> {
+                    val response = result.value
+                    val raw = response.use { it.body.string() }
+                    val parsed = runCatching {
+                        val root = JsonLenient.parseToJsonElement(raw).jsonObject
+                        val data = root["data"].arrayOrNull() ?: JsonArray(emptyList())
+                        data.mapNotNull { it.objectOrNull()?.get("id")?.jsonPrimitive?.contentOrNull }
+                            .sorted()
+                    }.getOrElse { emptyList() }
+                    RemoteResult.Success(parsed)
+                }
             }
         }
     }

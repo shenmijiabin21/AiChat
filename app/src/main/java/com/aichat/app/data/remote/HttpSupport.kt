@@ -2,6 +2,8 @@ package com.aichat.app.data.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -18,6 +20,14 @@ internal val JsonMediaType = "application/json; charset=utf-8".toMediaType()
 internal fun String.ensureTrailingSlash(): String = if (endsWith("/")) this else "$this/"
 
 internal fun String.trimBase(): String = trimEnd('/')
+
+/**
+ * 网关常把可选字段显式发成 null（如 `"usage": null`），而 `jsonObject` / `jsonArray` 是强转，
+ * 遇到 JsonNull 会抛 ClassCastException 并让整条流失败，所以解析响应时一律用这两个安全转换。
+ */
+internal fun JsonElement?.objectOrNull(): JsonObject? = this as? JsonObject
+
+internal fun JsonElement?.arrayOrNull(): JsonArray? = this as? JsonArray
 
 /** 从错误响应体中尽量抽出可读的错误信息，兼容 OpenAI 与 Anthropic 的错误结构。 */
 internal fun extractErrorMessage(body: String?): String? {
