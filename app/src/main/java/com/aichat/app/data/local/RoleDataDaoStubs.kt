@@ -26,6 +26,19 @@ object RoleDataDaoStubs {
         override suspend fun upsert(entity: ImportantEventEntity) {}
         override suspend fun upsertAll(items: List<ImportantEventEntity>) {}
         override suspend fun setShareable(id: String, shareable: Boolean, now: Long) {}
+        override suspend fun setOutcome(id: String, outcome: String?, followUp: String, now: Long) {}
+        override suspend fun markAsked(id: String, now: Long) {}
+        override suspend fun delete(id: String) {}
+        override suspend fun deleteByFriend(friendId: String) {}
+    }
+
+    fun planItemDao(): PlanItemDao = object : PlanItemDao {
+        override fun observeByFriend(friendId: String): Flow<List<PlanItemEntity>> = emptyFlow()
+        override suspend fun listByFriend(friendId: String): List<PlanItemEntity> = emptyList()
+        override suspend fun findById(id: String): PlanItemEntity? = null
+        override suspend fun listAll(): List<PlanItemEntity> = emptyList()
+        override suspend fun upsert(entity: PlanItemEntity) {}
+        override suspend fun upsertAll(items: List<PlanItemEntity>) {}
         override suspend fun delete(id: String) {}
         override suspend fun deleteByFriend(friendId: String) {}
     }

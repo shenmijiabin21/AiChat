@@ -341,6 +341,20 @@ class BackupRepositoryTest {
         override suspend fun upsert(entity: com.aichat.app.data.local.ImportantEventEntity) { items[entity.id] = entity }
         override suspend fun upsertAll(items: List<com.aichat.app.data.local.ImportantEventEntity>) { items.forEach { upsert(it) } }
         override suspend fun setShareable(id: String, shareable: Boolean, now: Long) { items[id]?.let { items[id] = it.copy(shareable = shareable, updatedAt = now) } }
+        override suspend fun setOutcome(id: String, outcome: String?, followUp: String, now: Long) { items[id]?.let { items[id] = it.copy(outcome = outcome, followUp = followUp, updatedAt = now) } }
+        override suspend fun markAsked(id: String, now: Long) { items[id]?.let { items[id] = it.copy(askedAt = now, updatedAt = now) } }
+        override suspend fun delete(id: String) { items.remove(id) }
+        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
+    }
+
+    private class FakePlanDao : com.aichat.app.data.local.PlanItemDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.PlanItemEntity>()
+        override fun observeByFriend(friendId: String): Flow<List<com.aichat.app.data.local.PlanItemEntity>> = flowOf(items.values.filter { it.ownerFriendId == friendId })
+        override suspend fun listByFriend(friendId: String) = items.values.filter { it.ownerFriendId == friendId }
+        override suspend fun findById(id: String) = items[id]
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun upsert(entity: com.aichat.app.data.local.PlanItemEntity) { items[entity.id] = entity }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.PlanItemEntity>) { items.forEach { upsert(it) } }
         override suspend fun delete(id: String) { items.remove(id) }
         override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
     }
@@ -414,6 +428,7 @@ class BackupRepositoryTest {
         study: FakeStudyDao = FakeStudyDao(),
         todos: FakeTodoDao = FakeTodoDao(),
         reminders: FakeReminderDao = FakeReminderDao(),
+        plans: FakePlanDao = FakePlanDao(),
         mediaStore: BackupMediaStore? = null,
         avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
         attachmentChecker: com.aichat.app.data.attachment.AttachmentFileChecker = com.aichat.app.data.attachment.AttachmentFileChecker { false },
@@ -423,6 +438,7 @@ class BackupRepositoryTest {
         attachmentDao = attachments, attachmentChecker = attachmentChecker,
         capabilityDao = capabilities, cardDao = cards,
         moodEntryDao = moods, importantEventDao = events, studyDao = study, todoDao = todos, reminderDao = reminders,
+        planItemDao = plans,
     )
 
     private fun seed() {
@@ -823,10 +839,10 @@ class BackupRepositoryTest {
     }
 
     @Test
-    fun `schema version 7 export is accepted and older backups remain compatible`() = runTest {
+    fun `schema version 8 export is accepted and older backups remain compatible`() = runTest {
         seed()
         val json = repository.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 7"))
+        assertTrue(json.contains("\"schemaVersion\": 8"))
         val old = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"旧友"}]}"""
         val target = newRepository()
         assertTrue(target.importJson(old) is BackupResult.Success)
@@ -923,7 +939,7 @@ class BackupRepositoryTest {
         val sourceFriends = FakeFriendDao().apply { items["f1"] = sealed }
         val source = newRepository(friends = sourceFriends)
         val json = source.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 7"))
+        assertTrue(json.contains("\"schemaVersion\": 8"))
         assertTrue(json.contains("独立插画师"))
 
         val targetFriends = FakeFriendDao()
@@ -946,11 +962,75 @@ class BackupRepositoryTest {
     @Test
     fun `oversized role profile is rejected by backup validation`() = runTest {
         val huge = com.aichat.app.domain.role.RoleProfile(freeDescription = "长".repeat(45_000))
-        val json = """{"schemaVersion":7,"exportedAt":1,"friends":[{"id":"f1","name":"小艾","profile":{"freeDescription":"${"长".repeat(45_000)}"}}]}"""
+        val json = """{"schemaVersion":8,"exportedAt":1,"friends":[{"id":"f1","name":"小艾","profile":{"freeDescription":"${"长".repeat(45_000)}"}}]}"""
         val target = newRepository()
         val result = target.importJson(json)
         assertTrue(result is BackupResult.Failure)
         assertTrue((result as BackupResult.Failure).message.contains("角色资料"))
         assertTrue(com.aichat.app.domain.role.RoleProfileCodec.exceedsLimit(huge))
+    }
+
+    @Test
+    fun `v8 backup restores plan items and event outcome fields and skips orphan plans`() = runTest {
+        seed()
+        val sourceEvents = FakeEventDao().apply {
+            items["ev1"] = com.aichat.app.data.local.ImportantEventEntity(
+                "ev1", "f1", "周三面试", "产品经理岗位", true, 1, 2,
+                occurredAt = 1000, outcome = "通过了", followUp = "done", askedAt = 3,
+            )
+        }
+        val sourcePlans = FakePlanDao().apply {
+            items["pl1"] = com.aichat.app.data.local.PlanItemEntity(
+                "pl1", "f1", "日本七日自由行", "两人、七天、预算 10000", "D1 东京；D5 看展", "CONFIRMED", 2,
+                changeNote = "确认方案", history = "v1：初始版本\nv2：确认方案", createdAt = 10, updatedAt = 20,
+            )
+        }
+        val source = newRepository(
+            friends = FakeFriendDao().also { it.items["f1"] = FriendEntity(
+                id = "f1", name = "小艾", avatar = "🤖", signature = "签名", status = "online",
+                systemPrompt = "人设", greeting = "你好", createdAt = 1, updatedAt = 2,
+            ) },
+            events = sourceEvents, plans = sourcePlans,
+        )
+        val json = source.exportJson()
+        assertTrue(json.contains("\"schemaVersion\": 8"))
+        assertTrue(json.contains("日本七日自由行"))
+
+        val targetEvents = FakeEventDao()
+        val targetPlans = FakePlanDao()
+        val target = newRepository(events = targetEvents, plans = targetPlans)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        val stats = (result as BackupResult.Success).stats
+        assertEquals(1, stats.plans)
+        assertEquals(1, stats.events)
+        val restoredEvent = targetEvents.items.getValue("ev1")
+        assertEquals("通过了", restoredEvent.outcome)
+        assertEquals("done", restoredEvent.followUp)
+        assertEquals(1000L, restoredEvent.occurredAt)
+        assertEquals(3L, restoredEvent.askedAt)
+        val restoredPlan = targetPlans.items.getValue("pl1")
+        assertEquals("CONFIRMED", restoredPlan.state)
+        assertEquals(2, restoredPlan.version)
+        assertEquals("两人、七天、预算 10000", restoredPlan.constraints)
+
+        // 孤儿方案（指向不存在好友）跳过并提示。
+        val orphan = """{"schemaVersion":8,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"plans":[{"id":"p1","ownerFriendId":"missing","title":"孤儿"},{"id":"p2","ownerFriendId":"f1","title":"有效"}]}"""
+        val orphanPlans = FakePlanDao()
+        val orphanRepo = newRepository(plans = orphanPlans)
+        val orphanResult = orphanRepo.importJson(orphan)
+        assertTrue(orphanResult is BackupResult.Success)
+        assertTrue(orphanPlans.items.containsKey("p2"))
+        assertFalse(orphanPlans.items.containsKey("p1"))
+        assertTrue((orphanResult as BackupResult.Success).stats.warnings.any { it.contains("角色记录") })
+
+        // 旧 v7 备份（没有 plans / 事件无新字段）导入后保持兼容。
+        val legacy = """{"schemaVersion":7,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"importantEvents":[{"id":"old","ownerFriendId":"f1","title":"旧事件"}]}"""
+        val legacyEvents = FakeEventDao()
+        val legacyRepo = newRepository(events = legacyEvents)
+        assertTrue(legacyRepo.importJson(legacy) is BackupResult.Success)
+        assertEquals("pending", legacyEvents.items.getValue("old").followUp)
     }
 }

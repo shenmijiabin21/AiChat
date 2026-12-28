@@ -68,35 +68,25 @@ object ContextBuilder {
         currentImageMessageId: String? = null,
         /** 当前角色已启用且任务相关的能力说明（卡片协议等）；空串表示无。 */
         capabilityPrompt: String = "",
+        /** 本轮角色资料（事件、方案、待办、学习进度等）；与能力协议分开，便于按优先级取舍。 */
+        roleFactsPrompt: String = "",
     ): ContextResult {
-        val systemText = buildString {
-            append(
-                PromptBuilder.buildSystemPrompt(
-                    friendSystemPrompt = friend.systemPrompt,
-                    charName = friend.name,
-                    userName = userName,
-                    languageHint = languageHint,
-                    persona = PersonaFields.compose(friend),
-                )
-            )
-            if (memories.isNotEmpty()) {
-                append("\n\n【关于用户的长期记忆】\n")
-                memories.forEach { append("- ").append(it).append('\n') }
-            }
-            if (!summary.isNullOrBlank()) {
-                append("\n\n【早期对话摘要】\n")
-                append(summary)
-            }
-            if (capabilityPrompt.isNotBlank()) {
-                append("\n\n").append(capabilityPrompt)
-            }
-        }
+        val systemSections = buildPrivateSections(
+            friend = friend,
+            memories = memories,
+            summary = summary,
+            userName = userName,
+            languageHint = languageHint,
+            capabilityPrompt = capabilityPrompt,
+            roleFactsPrompt = roleFactsPrompt,
+        )
+        val systemText = systemSections.joinToString("\n\n") { it.text }
         val usable = history
             .filter { it.activeVersion && MessageStatus.fromName(it.status).isUsableForContext(includeStopped) }
             .let { SummaryPlanner.afterCursor(it, summaryCursorId) { entity -> entity.id } }
 
         val budget = budgetTokens.coerceAtLeast(1)
-        val fitted = fitSystemAndUser(systemText, userMessage, currentUserAttachments, budget)
+        val fitted = fitSystemAndUser(systemSections, systemText, userMessage, currentUserAttachments, budget)
 
         val converted = usable
             .takeLast(maxMessages)
@@ -148,10 +138,52 @@ object ContextBuilder {
         val remaining: Int,
     )
 
+    /** 人设分段：身份 / 表达 / 性格 / 背景；旧好友（无扩展资料）只产生身份段。 */
+    private fun buildPrivateSections(
+        friend: Friend,
+        memories: List<String>,
+        summary: String?,
+        userName: String?,
+        languageHint: String?,
+        capabilityPrompt: String,
+        roleFactsPrompt: String,
+    ): List<PromptSection> {
+        val persona = PersonaFields.composeSections(friend)
+        val base = PromptBuilder.buildSystemPrompt(
+            friendSystemPrompt = friend.systemPrompt,
+            charName = friend.name,
+            userName = userName,
+            languageHint = languageHint,
+            persona = null,
+        )
+        val sections = mutableListOf<PromptSection>()
+        sections += PromptSection(
+            PromptSectionKind.IDENTITY,
+            listOf(base, persona.identity).filter { it.isNotBlank() }.joinToString("\n"),
+        )
+        if (persona.expression.isNotBlank()) sections += PromptSection(PromptSectionKind.EXPRESSION, persona.expression)
+        if (persona.personality.isNotBlank()) sections += PromptSection(PromptSectionKind.PERSONALITY, persona.personality)
+        if (persona.background.isNotBlank()) sections += PromptSection(PromptSectionKind.BACKGROUND, persona.background)
+        if (memories.isNotEmpty()) {
+            sections += PromptSection(
+                PromptSectionKind.MEMORY,
+                "【关于用户的长期记忆】\n" + memories.joinToString("\n") { "- $it" },
+            )
+        }
+        if (!summary.isNullOrBlank()) {
+            sections += PromptSection(PromptSectionKind.SUMMARY, "【早期对话摘要】\n$summary")
+        }
+        if (roleFactsPrompt.isNotBlank()) sections += PromptSection(PromptSectionKind.RUNTIME_FACTS, roleFactsPrompt)
+        if (capabilityPrompt.isNotBlank()) sections += PromptSection(PromptSectionKind.CAPABILITY_PROTOCOL, capabilityPrompt)
+        return sections
+    }
+
     /**
      * 优先保留当前输入（含图片；最多预算的一半），剩余给 system；两者超长时分别截断。
+     * 系统提示按优先级选择段落：身份与当前必要事实优先，记忆/摘要/背景依次让位，能力协议不截半。
      */
     private fun fitSystemAndUser(
+        systemSections: List<PromptSection>,
         systemText: String,
         userMessage: String,
         currentUserAttachments: List<MessageContentCodec.AttachmentBytes>,
@@ -184,7 +216,8 @@ object ContextBuilder {
         val userText = if (TokenEstimator.estimate(userMessage) <= textBudget) userMessage else truncateText(userMessage, textBudget)
         val userFinalCost = TokenEstimator.estimate(userText) + TokenEstimator.MESSAGE_OVERHEAD + keptImageCost
         val systemBudget = (budget - userFinalCost).coerceAtLeast(MIN_SYSTEM_TOKENS.coerceAtMost(budget))
-        val systemFinal = if (systemCost <= systemBudget) systemText else truncateText(systemText, systemBudget - systemOverhead)
+        val compiled = SystemPromptCompiler.compile(systemSections, systemBudget - systemOverhead)
+        val systemFinal = compiled.text.ifBlank { truncateText(systemText, systemBudget - systemOverhead) }
         val remaining = (budget - userFinalCost - TokenEstimator.estimate(systemFinal) - systemOverhead).coerceAtLeast(0)
         return Fitted(
             ChatMessage.text(ChatRole.SYSTEM, systemFinal),

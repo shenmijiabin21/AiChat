@@ -73,6 +73,7 @@ class BackupRepository @Inject constructor(
     private val studyDao: com.aichat.app.data.local.StudyDao = com.aichat.app.data.local.RoleDataDaoStubs.studyDao(),
     private val todoDao: com.aichat.app.data.local.TodoDao = com.aichat.app.data.local.RoleDataDaoStubs.todoDao(),
     private val reminderDao: com.aichat.app.data.local.ReminderDao = com.aichat.app.data.local.RoleDataDaoStubs.reminderDao(),
+    private val planItemDao: com.aichat.app.data.local.PlanItemDao = com.aichat.app.data.local.RoleDataDaoStubs.planItemDao(),
 ) {
     private val json = Json {
         prettyPrint = true
@@ -284,6 +285,15 @@ class BackupRepository @Inject constructor(
             com.aichat.app.data.local.BackupImportantEvent(
                 id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, detail = it.detail,
                 shareable = it.shareable, createdAt = it.createdAt, updatedAt = it.updatedAt,
+                sourceMessageId = it.sourceMessageId, occurredAt = it.occurredAt, outcome = it.outcome,
+                followUp = it.followUp, askedAt = it.askedAt,
+            )
+        }
+        val plans = planItemDao.listAll().map {
+            com.aichat.app.data.local.BackupPlan(
+                id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, constraints = it.constraints,
+                content = it.content, state = it.state, version = it.version, changeNote = it.changeNote,
+                history = it.history, createdAt = it.createdAt, updatedAt = it.updatedAt,
                 sourceMessageId = it.sourceMessageId,
             )
         }
@@ -337,6 +347,7 @@ class BackupRepository @Inject constructor(
             studyAttempts = studyAttempts,
             todoItems = todoItems,
             reminders = reminders,
+            plans = plans,
         )
     }
 
@@ -612,7 +623,27 @@ class BackupRepository @Inject constructor(
                         com.aichat.app.data.local.ImportantEventEntity(
                             id = it.id, ownerFriendId = it.ownerFriendId, title = it.title, detail = it.detail,
                             shareable = it.shareable, createdAt = it.createdAt, updatedAt = it.updatedAt,
-                            sourceMessageId = it.sourceMessageId,
+                            sourceMessageId = it.sourceMessageId, occurredAt = it.occurredAt, outcome = it.outcome,
+                            followUp = com.aichat.app.domain.model.EventFollowUp.normalize(it.followUp),
+                            askedAt = it.askedAt,
+                        )
+                    }
+                )
+            }
+            val validPlans = file.plans.filter { it.ownerFriendId in friendIds }
+            if (validPlans.isNotEmpty()) {
+                planItemDao.upsertAll(
+                    validPlans.map {
+                        com.aichat.app.data.local.PlanItemEntity(
+                            id = it.id, ownerFriendId = it.ownerFriendId, title = it.title,
+                            constraints = it.constraints, content = it.content,
+                            state = if (it.state == com.aichat.app.domain.model.PlanState.CONFIRMED) {
+                                com.aichat.app.domain.model.PlanState.CONFIRMED
+                            } else {
+                                com.aichat.app.domain.model.PlanState.DRAFT
+                            },
+                            version = it.version.coerceAtLeast(1), changeNote = it.changeNote, history = it.history,
+                            createdAt = it.createdAt, updatedAt = it.updatedAt, sourceMessageId = it.sourceMessageId,
                         )
                     }
                 )
@@ -684,6 +715,7 @@ class BackupRepository @Inject constructor(
                 capabilities = validCapabilities.size,
                 moods = validMoods.size,
                 events = validEvents.size,
+                plans = validPlans.size,
                 studyTopics = validTopics.size,
                 studyAttempts = validAttempts.size,
                 todos = validTodos.size,

@@ -40,8 +40,13 @@ import com.aichat.app.domain.prompt.MessageContentCodec
 import com.aichat.app.domain.role.CapabilityIds
 import com.aichat.app.domain.role.CapabilityPrompt
 import com.aichat.app.domain.role.CardGate
+import com.aichat.app.domain.role.ContextReference
+import com.aichat.app.domain.role.ContextScope
+import com.aichat.app.domain.role.LocalTimePrompt
 import com.aichat.app.domain.role.RoleCapabilityPolicy
 import com.aichat.app.domain.role.RoleContextBuilder
+import com.aichat.app.domain.role.RoleContextBundle
+import com.aichat.app.domain.role.RoleFocus
 import com.aichat.app.domain.voice.SpeechTextSanitizer
 import com.aichat.app.domain.voice.SttProvider
 import com.aichat.app.domain.voice.SttResult
@@ -114,6 +119,12 @@ data class ChatUiState(
     val capabilitiesByFriend: Map<String, Set<String>> = emptyMap(),
     /** 贴心朋友：用户自行设置的本地问候提示（只填入输入框，不自动发送）。 */
     val greetingPrompts: List<String> = emptyList(),
+    /** 本轮参考资料（界面可查看与单次移除）。 */
+    val references: List<ContextReference> = emptyList(),
+    /** 本轮被用户单次移除的参考 id。 */
+    val excludedReferenceIds: Set<String> = emptySet(),
+    /** 本轮快捷入口指定的继续事项类型/目标（发送后清空）。 */
+    val currentFocus: RoleFocus? = null,
 ) {
     /** 当前好友已启用的可用能力（按注册表顺序），用于聊天页快捷入口。 */
     val activeCapabilities: List<com.aichat.app.domain.role.CapabilitySpec>
@@ -175,10 +186,14 @@ class ChatViewModel @Inject constructor(
     private val companionRepository: com.aichat.app.data.repository.CompanionRepository,
     private val studyRepository: com.aichat.app.data.repository.StudyRepository,
     private val lifeRepository: com.aichat.app.data.repository.LifeRepository,
+    private val planRepository: com.aichat.app.data.repository.PlanRepository,
 ) : ViewModel() {
 
     private val entryArg: String = savedStateHandle.get<String>("threadId").orEmpty()
     private val entryMessageId: String? = savedStateHandle.get<String>("messageId")?.takeIf { it.isNotBlank() }
+    /** 从角色面板跳转回来时携带的快捷提示与 focus（P6-05 继续练习）。 */
+    private val entryPrompt: String? = savedStateHandle.get<String>("prompt")?.takeIf { it.isNotBlank() }
+    private val entryFocus: RoleFocus? = RoleFocus.parse(savedStateHandle.get<String>("focus"))
     private var threadId: String = ""
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -226,6 +241,11 @@ class ChatViewModel @Inject constructor(
             // 草稿内存初值与已保存草稿一致，避免未编辑就清理已有草稿。
             draftValue = thread?.draft.orEmpty()
             lastPersistedDraft = draftValue
+            // 从面板跳转带回来的快捷提示：填入输入框并设置本轮 focus（不自动发送）。
+            if (entryPrompt != null) {
+                _state.update { it.copy(input = entryPrompt, currentFocus = entryFocus) }
+                draftValue = entryPrompt
+            }
             chatRepository.markRead(resolvedThreadId)
             // 观察当前好友的能力开关：编辑页修改后聊天页即时更新；群聊各成员分别读取自己的配置。
             if (!isGroup && friend != null) {
@@ -854,6 +874,33 @@ class ChatViewModel @Inject constructor(
         draftValue = merged
     }
 
+    /** 带「继续哪件事」类型的快捷动作：同时设置本轮 focus，发送完成后清空。 */
+    fun applyQuickAction(action: com.aichat.app.domain.role.RoleQuickAction, focus: com.aichat.app.domain.role.RoleFocus? = null) {
+        if (action.prompt.isBlank()) return
+        val current = _state.value.input
+        val merged = if (current.isBlank()) action.prompt else "$current\n${action.prompt}"
+        _state.update { it.copy(input = merged, errorMessage = null, currentFocus = focus) }
+        draftValue = merged
+    }
+
+    /** 「本轮参考」面板：从本次请求中移除一条资料（仅本次生效，不删除原始记录）。 */
+    fun excludeReference(id: String) {
+        _state.update { it.copy(excludedReferenceIds = it.excludedReferenceIds + id) }
+    }
+
+    /** 恢复被移除的参考（新一轮重新取数时也会自动清空）。 */
+    fun clearExcludedReferences() {
+        _state.update { it.copy(excludedReferenceIds = emptySet()) }
+        refreshReferences()
+    }
+
+    fun refreshReferences() {
+        viewModelScope.launch {
+            val refs = runCatching { computeReferences() }.getOrDefault(emptyList())
+            _state.update { it.copy(references = refs) }
+        }
+    }
+
     /** 主动问候（本地提示）：直接替换输入框为提示文本，由用户修改后发送。 */
     fun applyGreetingPrompt(prompt: String) {
         if (prompt.isBlank()) return
@@ -1065,6 +1112,9 @@ class ChatViewModel @Inject constructor(
             messages = context,
             replyGroupId = lastUser.replyGroupId ?: lastUser.id,
         )
+        // 本轮请求完成后清空单次 focus 与「本次参考」排除，下一轮重新取数。
+        _state.update { it.copy(currentFocus = null, excludedReferenceIds = emptySet()) }
+        refreshReferences()
         if (_state.value.errorMessage == null) launchMaintenance(threadId)
     }
 
@@ -1088,7 +1138,18 @@ class ChatViewModel @Inject constructor(
         val memories = if (shareMemories && RoleCapabilityPolicy.canInjectMemories(enabledCapabilities)) {
             recallMemories(friendMemoryId, userMessage, ready)
         } else emptyList()
-        val roleContext = roleContextFor(friend.id, enabledCapabilities)
+        val scope = when {
+            _state.value.thread?.isTopic == true -> ContextScope.TOPIC
+            else -> ContextScope.PRIMARY
+        }
+        val bundle = roleBundleFor(
+            friendId = friend.id,
+            enabledCapabilities = enabledCapabilities,
+            scope = scope,
+            shareMemories = shareMemories,
+            includeTime = true,
+        )
+        val roleContext = RoleContextBuilder.composeBundle(bundle)
         return ContextBuilder.buildPrivate(
             friend = friend,
             history = historyBeforeUser,
@@ -1102,8 +1163,8 @@ class ChatViewModel @Inject constructor(
             historyAttachments = attachmentsByMessage,
             historyImageLoader = imageLoader,
             includeHistoryImages = includeHistoryImages,
-            capabilityPrompt = listOf(CapabilityPrompt.build(enabledCapabilities), roleContext)
-                .filter { it.isNotBlank() }.joinToString("\n\n"),
+            capabilityPrompt = CapabilityPrompt.build(enabledCapabilities),
+            roleFactsPrompt = roleContext,
         ).messages
     }
 
@@ -1113,15 +1174,85 @@ class ChatViewModel @Inject constructor(
         return memoryRepository.recall(friendId, query, budgetTokens = recallBudget)
     }
 
-    /** 角色配置（老师参数）+ 用户明确允许分享的重要事件；未授权/能力关闭时为空。 */
-    private suspend fun roleContextFor(friendId: String, enabledCapabilities: Set<String>): String {
+    /**
+     * 按范围读取本轮资料包（P6-02）：
+     * - 主私聊：事件、今日待办、当前方案、学习进度、老师设置；
+     * - 独立话题：开启共享记忆时像主私聊一样读取；关闭时只保留人设与本会话历史（不读事件/方案/待办/进度）；
+     * - 群聊：只带当前发言成员自己的能力设置与老师参数，不带私聊事件/待办/进度/方案；
+     * - 试聊：不经过这里（角色创建页独立处理）。
+     */
+    private suspend fun roleBundleFor(
+        friendId: String,
+        enabledCapabilities: Set<String>,
+        scope: ContextScope,
+        shareMemories: Boolean,
+        includeTime: Boolean,
+    ): RoleContextBundle {
+        val readsPersonal = scope == ContextScope.PRIMARY || (scope == ContextScope.TOPIC && shareMemories)
         val tutorConfig = if (RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.STUDY_EXPLAIN)) {
             studyRepository.tutorConfig(friendId)
         } else null
-        val shareableEvents = if (RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.COMPANION_IMPORTANT_EVENTS)) {
+        val events = if (readsPersonal && RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.COMPANION_IMPORTANT_EVENTS)) {
             companionRepository.shareableEventsForContext(friendId)
         } else emptyList()
-        return RoleContextBuilder.compose(enabledCapabilities, tutorConfig, shareableEvents)
+        val todos = if (readsPersonal && RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.LIFE_TODO)) {
+            lifeRepository.listTodos(friendId)
+        } else emptyList()
+        val plan = if (readsPersonal && RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.LIFE_PLAN)) {
+            planRepository.activePlan(friendId)
+        } else null
+        val attempts = if (readsPersonal && (RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.STUDY_PROGRESS) ||
+                RoleCapabilityPolicy.canUse(enabledCapabilities, CapabilityIds.STUDY_QUIZ))
+        ) {
+            studyRepository.listAttempts(friendId)
+        } else emptyList()
+        return RoleContextBundle(
+            scope = scope,
+            enabledCapabilities = enabledCapabilities,
+            tutorConfig = tutorConfig,
+            shareableEvents = events,
+            activePlan = plan,
+            todos = todos,
+            studyAttempts = attempts,
+            timeText = if (includeTime) LocalTimePrompt.describe() else "",
+            excludedIds = _state.value.excludedReferenceIds,
+            focus = _state.value.currentFocus,
+        )
+    }
+
+    /** 计算本轮参考列表（供界面展示与单次移除）；空列表表示没有可带资料。 */
+    suspend fun computeReferences(): List<ContextReference> {
+        val s = _state.value
+        if (s.isGroup) return emptyList()
+        val friendId = s.friend?.id ?: return emptyList()
+        val enabled = s.enabledCapabilities
+        val scope = if (s.thread?.isTopic == true) ContextScope.TOPIC else ContextScope.PRIMARY
+        val share = s.thread?.shareMemories ?: true
+        val readsPersonal = scope == ContextScope.PRIMARY || (scope == ContextScope.TOPIC && share)
+        val refs = mutableListOf<ContextReference>()
+        if (readsPersonal) {
+            if (RoleCapabilityPolicy.canUse(enabled, CapabilityIds.COMPANION_IMPORTANT_EVENTS)) {
+                companionRepository.shareableEventsForContext(friendId)
+                    .filter { it.followUp != com.aichat.app.domain.model.EventFollowUp.DROPPED }
+                    .forEach { refs += ContextReference(it.id, it.title, it.detail.take(60), "重要事件") }
+            }
+            if (RoleCapabilityPolicy.canUse(enabled, CapabilityIds.LIFE_PLAN)) {
+                planRepository.activePlan(friendId)?.let { refs += ContextReference(it.id, it.title, "v${it.version} ${com.aichat.app.domain.model.PlanState.label(it.state)}", "当前方案") }
+            }
+            if (RoleCapabilityPolicy.canUse(enabled, CapabilityIds.LIFE_TODO)) {
+                lifeRepository.listTodos(friendId).filter { it.status == com.aichat.app.domain.model.TodoStatus.ACTIVE }
+                    .take(6).forEach { refs += ContextReference(it.id, it.title, "未完成待办", "待办") }
+            }
+            if (RoleCapabilityPolicy.canUse(enabled, CapabilityIds.STUDY_PROGRESS) || RoleCapabilityPolicy.canUse(enabled, CapabilityIds.STUDY_QUIZ)) {
+                val attempts = studyRepository.listAttempts(friendId)
+                val overview = com.aichat.app.domain.role.StudyStats.overview(attempts)
+                if (overview.weakTopics.isNotEmpty()) {
+                    refs += ContextReference("study:weak", "薄弱点：${overview.weakTopics.joinToString("、").take(30)}", "学习进度", "学习进度")
+                }
+                attempts.filter { it.correct == null }.take(1).forEach { refs += ContextReference(it.id, "未判定题目：${it.question.take(30)}", "尚未计入正确率", "学习进度") }
+            }
+        }
+        return refs
     }
 
     // ---------- 群聊 ----------
@@ -1209,7 +1340,16 @@ class ChatViewModel @Inject constructor(
         val effectiveAttachments = if (gate.allowsVision()) attachments else emptyMap()
         // 群聊各成员按自己的角色能力配置：关闭长期记忆不注入，启用随堂练习才附卡片协议。
         val memberCapabilities = capabilityRepository.enabledFor(member.id)
-        val memberRoleContext = roleContextFor(member.id, memberCapabilities)
+        // 群聊范围：只带当前发言成员自己的人设与老师参数；不自动带入私聊事件/待办/进度/方案。
+        val memberRoleContext = RoleContextBuilder.composeBundle(
+            roleBundleFor(
+                friendId = member.id,
+                enabledCapabilities = memberCapabilities,
+                scope = ContextScope.GROUP,
+                shareMemories = false,
+                includeTime = true,
+            )
+        )
         val context = GroupPromptBuilder.buildForMember(
             speaker = member,
             members = members,
@@ -1225,8 +1365,8 @@ class ChatViewModel @Inject constructor(
             historyImageLoader = imageLoader,
             includeHistoryImages = thread?.includeHistoryImages ?: false,
             currentImageMessageId = currentUserMessageId,
-            capabilityPrompt = listOf(CapabilityPrompt.build(memberCapabilities), memberRoleContext)
-                .filter { it.isNotBlank() }.joinToString("\n\n"),
+            capabilityPrompt = CapabilityPrompt.build(memberCapabilities),
+            roleFactsPrompt = memberRoleContext,
         )
         val result = streamOne(
             requestId = requestId,
@@ -1465,6 +1605,7 @@ class ChatViewModel @Inject constructor(
                 val prompts = runCatching { companionRepository.greetingPrompts(friend.id).prompts }.getOrDefault(emptyList())
                 _state.update { it.copy(enabledCapabilities = enabled, greetingPrompts = prompts) }
             }
+            refreshReferences()
         }
     }
 

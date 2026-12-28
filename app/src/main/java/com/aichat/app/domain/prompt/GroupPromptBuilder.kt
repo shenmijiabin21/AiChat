@@ -40,41 +40,48 @@ object GroupPromptBuilder {
         currentImageMessageId: String? = null,
         /** 当前发言成员已启用且任务相关的能力说明（卡片协议等）；空串表示无。 */
         capabilityPrompt: String = "",
+        /** 本轮角色资料（仅当前发言成员私聊范围内允许的资料，不随群成员共享）；空串表示无。 */
+        roleFactsPrompt: String = "",
     ): ContextResult {
         val displayName = userName?.takeIf { it.isNotBlank() } ?: "用户"
         val friendsById = members.associateBy { it.id }
-        val systemText = buildString {
-            append(
-                PromptBuilder.buildSystemPrompt(
-                    friendSystemPrompt = speaker.systemPrompt,
-                    charName = speaker.name,
-                    userName = userName,
-                    languageHint = languageHint,
-                    persona = PersonaFields.compose(speaker),
-                )
-            )
-            append("\n\n【群聊说明】\n")
+        val persona = PersonaFields.composeSections(speaker)
+        val base = PromptBuilder.buildSystemPrompt(
+            friendSystemPrompt = speaker.systemPrompt,
+            charName = speaker.name,
+            userName = userName,
+            languageHint = languageHint,
+            persona = null,
+        )
+        val groupContext = buildString {
+            append("【群聊说明】\n")
             append("你正在一个多人群聊里，群成员有：")
             append(members.joinToString("、") { it.name })
             append("；另外还有用户「").append(displayName).append("」。")
             append("\n其他成员和用户的消息会以「[昵称] 内容」的格式出现；")
             append("请只以「").append(speaker.name).append("」的身份发言，不要代替其他成员说话，也不要重复别人说过的话。")
             append("回复尽量简洁自然，像在群里聊天。")
-            if (memories.isNotEmpty()) {
-                append("\n\n【关于用户的长期记忆】\n")
-                memories.forEach { append("- ").append(it).append('\n') }
-            }
-            if (!summary.isNullOrBlank()) {
-                append("\n\n【早期对话摘要】\n")
-                append(summary)
-            }
-            if (capabilityPrompt.isNotBlank()) {
-                append("\n\n").append(capabilityPrompt)
-            }
         }
-        val systemMessage = ChatMessage.text(ChatRole.SYSTEM, systemText)
         val turnPrompt = ChatMessage.text(ChatRole.USER, "轮到你了，请以「${speaker.name}」的身份发言。")
-        var remaining = budgetTokens - TokenEstimator.estimate(systemMessage) - TokenEstimator.estimate(turnPrompt)
+        val sections = buildList {
+            add(PromptSection(PromptSectionKind.IDENTITY, listOf(base, persona.identity).filter { it.isNotBlank() }.joinToString("\n")))
+            add(PromptSection(PromptSectionKind.GROUP_CONTEXT, groupContext))
+            if (persona.expression.isNotBlank()) add(PromptSection(PromptSectionKind.EXPRESSION, persona.expression))
+            if (persona.personality.isNotBlank()) add(PromptSection(PromptSectionKind.PERSONALITY, persona.personality))
+            if (persona.background.isNotBlank()) add(PromptSection(PromptSectionKind.BACKGROUND, persona.background))
+            if (memories.isNotEmpty()) {
+                add(PromptSection(PromptSectionKind.MEMORY, "【关于用户的长期记忆】\n" + memories.joinToString("\n") { "- $it" }))
+            }
+            if (!summary.isNullOrBlank()) add(PromptSection(PromptSectionKind.SUMMARY, "【早期对话摘要】\n$summary"))
+            if (roleFactsPrompt.isNotBlank()) add(PromptSection(PromptSectionKind.RUNTIME_FACTS, roleFactsPrompt))
+            if (capabilityPrompt.isNotBlank()) add(PromptSection(PromptSectionKind.CAPABILITY_PROTOCOL, capabilityPrompt))
+        }
+        // 至少给一轮历史/发言提示留出空间：系统提示的编译预算不超过总预算的一半减去发言提示。
+        val turnCost = TokenEstimator.estimate(turnPrompt)
+        val systemBudget = ((budgetTokens / 2).coerceAtLeast(128)).coerceAtMost((budgetTokens - turnCost).coerceAtLeast(0))
+        val compiled = SystemPromptCompiler.compile(sections, systemBudget)
+        val systemMessage = ChatMessage.text(ChatRole.SYSTEM, compiled.text)
+        var remaining = (budgetTokens - TokenEstimator.estimate(systemMessage) - turnCost).coerceAtLeast(0)
 
         val usable = history
             .filter { it.activeVersion && MessageStatus.fromName(it.status).isUsableForContext(includeStopped) }
@@ -86,7 +93,7 @@ object GroupPromptBuilder {
         for (entity in usable.asReversed()) {
             val converted = toChatMessage(entity, speaker, friendsById, displayName, historyAttachments, historyImageLoader, includeHistoryImages, currentImageMessageId) ?: continue
             val cost = TokenEstimator.estimate(converted)
-            if (keptEntities.isNotEmpty() && cost > remaining) break
+            if (cost > remaining) break
             keptEntities.addFirst(entity)
             remaining -= cost
         }

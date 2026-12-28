@@ -96,6 +96,12 @@ class CompanionViewModel @Inject constructor(
         }
     }
 
+    /** 更新事件的后续结果与跟进状态（已解决 / 稍后再聊 / 不再提起 / 待跟进）。 */
+    fun updateEventOutcome(event: ImportantEvent, outcome: String?, followUp: String) = viewModelScope.launch {
+        companionRepository.updateEventOutcome(event.id, outcome, followUp)
+        _state.update { it.copy(message = if (followUp == com.aichat.app.domain.model.EventFollowUp.DONE) "已记录「${event.title}」的结果" else "已更新跟进状态") }
+    }
+
     fun deleteEvent(id: String) = viewModelScope.launch {
         companionRepository.deleteEvent(id)
         _state.update { it.copy(message = "已删除重要事件") }

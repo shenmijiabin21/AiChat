@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -63,6 +64,7 @@ fun LifePanelScreen(
     val state by viewModel.state.collectAsState()
     val todos by viewModel.todos.collectAsState()
     val reminders by viewModel.reminders.collectAsState()
+    val plans by viewModel.plans.collectAsState()
     val style = LocalGlassStyle.current
     val context = LocalContext.current
     var tab by remember { mutableStateOf(0) }
@@ -79,7 +81,7 @@ fun LifePanelScreen(
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         GlassNavBar(title = "${state.friendName.ifBlank { "管家" }} · 生活计划", onBack = onBack)
         RoleTabs(
-            sections = listOf("待办" to todos.size, "提醒" to reminders.size),
+            sections = listOf("待办" to todos.size, "提醒" to reminders.size, "方案" to plans.size),
             selected = tab,
             onSelect = { tab = it },
         )
@@ -117,7 +119,7 @@ fun LifePanelScreen(
                 onUnarchive = viewModel::unarchiveTodo,
                 onDelete = viewModel::deleteTodo,
             )
-        } else {
+        } else if (tab == 1) {
             ReminderTab(
                 state = state,
                 reminders = reminders,
@@ -137,6 +139,20 @@ fun LifePanelScreen(
                 onCancel = viewModel::cancelReminder,
                 onDone = viewModel::markReminderDone,
                 onDelete = viewModel::deleteReminder,
+            )
+        } else {
+            PlanTab(
+                state = state,
+                plans = plans,
+                canUse = viewModel.canUsePlan,
+                onTitleChange = viewModel::onPlanTitleChange,
+                onConstraintsChange = viewModel::onPlanConstraintsChange,
+                onContentChange = viewModel::onPlanContentChange,
+                onAdd = viewModel::addPlan,
+                onConfirm = viewModel::confirmPlan,
+                onReopen = viewModel::reopenPlan,
+                onUpdate = viewModel::updatePlan,
+                onDelete = viewModel::deletePlan,
             )
         }
     }
@@ -387,3 +403,165 @@ private fun statusColor(status: String, success: androidx.compose.ui.graphics.Co
         ReminderStatus.CANCELLED -> danger
         else -> secondary
     }
+
+@Composable
+private fun PlanTab(
+    state: LifeUiState,
+    plans: List<com.aichat.app.domain.model.PlanItem>,
+    canUse: Boolean,
+    onTitleChange: (String) -> Unit,
+    onConstraintsChange: (String) -> Unit,
+    onContentChange: (String) -> Unit,
+    onAdd: () -> Unit,
+    onConfirm: (com.aichat.app.domain.model.PlanItem) -> Unit,
+    onReopen: (com.aichat.app.domain.model.PlanItem) -> Unit,
+    onUpdate: (com.aichat.app.domain.model.PlanItem, String, String, String, String) -> Unit,
+    onDelete: (com.aichat.app.domain.model.PlanItem) -> Unit,
+) {
+    val style = LocalGlassStyle.current
+    var editingPlan by remember { mutableStateOf<com.aichat.app.domain.model.PlanItem?>(null) }
+    var editTitle by remember { mutableStateOf("") }
+    var editConstraints by remember { mutableStateOf("") }
+    var editContent by remember { mutableStateOf("") }
+    var editChangeNote by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        Text(
+            "方案用于旅行、项目等具体事项：区分草稿与已确认版本，修改生成新版本并保留变更记录。聊天时好友会读取当前有效方案；用户确认前旧方案仍然有效。",
+            style = MaterialTheme.typography.labelSmall,
+            color = style.textSecondary,
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                .glass(RoundedCornerShape(14.dp), elevation = 0.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+        if (canUse) {
+            Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = state.planTitle,
+                    onValueChange = onTitleChange,
+                    placeholder = { Text("方案标题，如：日本七日自由行") },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = glassTextFieldColors(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = state.planConstraints,
+                    onValueChange = onConstraintsChange,
+                    placeholder = { Text("约束：人数、日期、预算、必须保留的安排等") },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = glassTextFieldColors(),
+                    maxLines = 2,
+                )
+                OutlinedTextField(
+                    value = state.planContent,
+                    onValueChange = onContentChange,
+                    placeholder = { Text("当前方案内容") },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = glassTextFieldColors(),
+                    maxLines = 4,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(onClick = onAdd, enabled = state.planTitle.isNotBlank()) { Text("保存为草稿") }
+                }
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (plans.isEmpty()) {
+                item {
+                    Text(
+                        if (canUse) "还没有方案。可以在上方创建，或在聊天中使用「调整方案」；生成建议需要你确认后才会更新。" else "还没有方案。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = style.textSecondary,
+                        modifier = Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp), elevation = 0.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            } else {
+                items(plans, key = { it.id }) { plan ->
+                    Column(
+                        Modifier.fillMaxWidth().glass(RoundedCornerShape(18.dp), elevation = 0.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                plan.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = style.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "v${plan.version} · ${com.aichat.app.domain.model.PlanState.label(plan.state)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (plan.isConfirmed) style.success else style.accent,
+                            )
+                            IconButton(onClick = { onDelete(plan) }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "删除方案", tint = style.danger)
+                            }
+                        }
+                        if (plan.constraints.isNotBlank()) Text("约束：${plan.constraints}", style = MaterialTheme.typography.labelSmall, color = style.textSecondary)
+                        if (plan.content.isNotBlank()) Text(plan.content, style = MaterialTheme.typography.bodySmall, color = style.textPrimary)
+                        plan.changeNote?.takeIf { it.isNotBlank() }?.let {
+                            Text("最近变更：$it", style = MaterialTheme.typography.labelSmall, color = style.textSecondary)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!plan.isConfirmed) {
+                                Text(
+                                    "确认方案",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = style.accent,
+                                    modifier = Modifier.clickable { onConfirm(plan) }.padding(horizontal = 4.dp, vertical = 4.dp),
+                                )
+                            } else {
+                                Text(
+                                    "改为草稿继续修改",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = style.accent,
+                                    modifier = Modifier.clickable { onReopen(plan) }.padding(horizontal = 4.dp, vertical = 4.dp),
+                                )
+                            }
+                            Text(
+                                "修改方案",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = style.accent,
+                                modifier = Modifier.clickable {
+                                    editingPlan = plan
+                                    editTitle = plan.title
+                                    editConstraints = plan.constraints
+                                    editContent = plan.content
+                                    editChangeNote = ""
+                                }.padding(horizontal = 4.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    editingPlan?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { editingPlan = null },
+            title = { Text("修改方案（生成新版本）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(editTitle, { editTitle = it.take(80) }, label = { Text("标题") }, singleLine = true, colors = glassTextFieldColors())
+                    OutlinedTextField(editConstraints, { editConstraints = it.take(2000) }, label = { Text("约束") }, maxLines = 3, colors = glassTextFieldColors())
+                    OutlinedTextField(editContent, { editContent = it.take(8000) }, label = { Text("方案内容") }, maxLines = 6, colors = glassTextFieldColors())
+                    OutlinedTextField(editChangeNote, { editChangeNote = it.take(300) }, label = { Text("本次变更说明") }, placeholder = { Text("如：预算从 10000 改为 8000，保留看展日") }, colors = glassTextFieldColors())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onUpdate(plan, editTitle, editConstraints, editContent, editChangeNote.ifBlank { "修改方案" })
+                    editingPlan = null
+                }, enabled = editTitle.isNotBlank()) { Text("保存新版本") }
+            },
+            dismissButton = { TextButton(onClick = { editingPlan = null }) { Text("取消") } },
+        )
+    }
+}

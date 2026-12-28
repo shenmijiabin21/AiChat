@@ -5,7 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aichat.app.data.repository.FriendRepository
 import com.aichat.app.data.repository.LifeRepository
+import com.aichat.app.data.repository.PlanRepository
 import com.aichat.app.data.repository.RoleCapabilityRepository
+import com.aichat.app.domain.model.PlanItem
+import com.aichat.app.domain.model.PlanState
 import com.aichat.app.domain.model.Reminder
 import com.aichat.app.domain.model.ReminderStatus
 import com.aichat.app.domain.model.TodoItem
@@ -34,6 +37,10 @@ data class LifeUiState(
     val reminderTitle: String = "",
     val reminderNote: String = "",
     val reminderTimeInput: String = "",
+    /** 新增/编辑方案输入。 */
+    val planTitle: String = "",
+    val planConstraints: String = "",
+    val planContent: String = "",
 )
 
 @HiltViewModel
@@ -42,6 +49,7 @@ class LifePanelViewModel @Inject constructor(
     private val lifeRepository: LifeRepository,
     private val friendRepository: FriendRepository,
     private val capabilityRepository: RoleCapabilityRepository,
+    private val planRepository: PlanRepository,
 ) : ViewModel() {
     private val friendId: String = savedStateHandle.get<String>("friendId").orEmpty()
 
@@ -52,6 +60,9 @@ class LifePanelViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val reminders: StateFlow<List<Reminder>> = lifeRepository.observeReminders(friendId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val plans: StateFlow<List<PlanItem>> = planRepository.observePlans(friendId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
@@ -67,6 +78,7 @@ class LifePanelViewModel @Inject constructor(
 
     val canUseTodo: Boolean get() = RoleCapabilityPolicy.canUse(_state.value.enabledCapabilities, CapabilityIds.LIFE_TODO)
     val canUseReminder: Boolean get() = RoleCapabilityPolicy.canUse(_state.value.enabledCapabilities, CapabilityIds.LIFE_REMINDER)
+    val canUsePlan: Boolean get() = RoleCapabilityPolicy.canUse(_state.value.enabledCapabilities, CapabilityIds.LIFE_PLAN)
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
@@ -75,6 +87,42 @@ class LifePanelViewModel @Inject constructor(
     fun onReminderTitleChange(v: String) = _state.update { it.copy(reminderTitle = v) }
     fun onReminderNoteChange(v: String) = _state.update { it.copy(reminderNote = v) }
     fun onReminderTimeChange(v: String) = _state.update { it.copy(reminderTimeInput = v) }
+    fun onPlanTitleChange(v: String) = _state.update { it.copy(planTitle = v) }
+    fun onPlanConstraintsChange(v: String) = _state.update { it.copy(planConstraints = v) }
+    fun onPlanContentChange(v: String) = _state.update { it.copy(planContent = v) }
+
+    fun addPlan() {
+        val s = _state.value
+        if (s.planTitle.isBlank()) {
+            _state.update { it.copy(message = "请填写方案标题") }
+            return
+        }
+        viewModelScope.launch {
+            planRepository.createPlan(friendId, s.planTitle, s.planConstraints, s.planContent, PlanState.DRAFT)
+            _state.update { it.copy(planTitle = "", planConstraints = "", planContent = "", message = "已保存方案草稿") }
+        }
+    }
+
+    fun confirmPlan(plan: PlanItem) = viewModelScope.launch {
+        planRepository.confirmPlan(plan.id)
+        _state.update { it.copy(message = "已确认方案「${plan.title}」为当前有效版本") }
+    }
+
+    fun reopenPlan(plan: PlanItem) = viewModelScope.launch {
+        planRepository.reopenDraft(plan.id)
+        _state.update { it.copy(message = "已转为草稿，可继续修改") }
+    }
+
+    fun updatePlan(plan: PlanItem, title: String, constraints: String, content: String, changeNote: String) =
+        viewModelScope.launch {
+            planRepository.updatePlan(plan.id, title, constraints, content, changeNote.ifBlank { "修改方案" })
+            _state.update { it.copy(message = "已保存为新版本（保留变更记录）") }
+        }
+
+    fun deletePlan(plan: PlanItem) = viewModelScope.launch {
+        planRepository.deletePlan(plan.id)
+        _state.update { it.copy(message = "已删除方案") }
+    }
 
     fun addTodo() {
         val s = _state.value

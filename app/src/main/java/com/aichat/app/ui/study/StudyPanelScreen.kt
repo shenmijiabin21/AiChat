@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.aichat.app.domain.model.StudyAttempt
@@ -50,6 +51,7 @@ import java.util.Locale
 @Composable
 fun StudyPanelScreen(
     onBack: () -> Unit,
+    onContinuePractice: (String) -> Unit = {},
     viewModel: StudyPanelViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsState()
@@ -97,6 +99,7 @@ fun StudyPanelScreen(
         if (tab == 0) ProgressTab(
             data = data,
             onDeleteTopic = viewModel::deleteTopic,
+            onContinuePractice = onContinuePractice,
         ) else AttemptsTab(
             attempts = data.attempts,
             canUseQuiz = viewModel.canUseQuiz,
@@ -117,7 +120,11 @@ fun StudyPanelScreen(
 }
 
 @Composable
-private fun ProgressTab(data: StudyPanelData, onDeleteTopic: (StudyTopic) -> Unit) {
+private fun ProgressTab(
+    data: StudyPanelData,
+    onDeleteTopic: (StudyTopic) -> Unit,
+    onContinuePractice: (String) -> Unit = {},
+) {
     val style = LocalGlassStyle.current
     val overview = data.overview
     LazyColumn(
@@ -188,7 +195,15 @@ private fun ProgressTab(data: StudyPanelData, onDeleteTopic: (StudyTopic) -> Uni
                         }
                         Text(detail, style = MaterialTheme.typography.labelSmall, color = style.textSecondary)
                         if (stat?.needsReview == true) {
-                            Text("建议复习", style = MaterialTheme.typography.labelSmall, color = style.danger)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("建议复习", style = MaterialTheme.typography.labelSmall, color = style.danger)
+                                Text(
+                                    "继续练习",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = style.accent,
+                                    modifier = Modifier.clickable { onContinuePractice(topic.title) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                     IconButton(onClick = { onDeleteTopic(topic) }) {

@@ -370,7 +370,7 @@ class MessageCardRepository @Inject constructor(
         val cleanDetail = detail.trim().take(CardProtocol.MAX_EVENT_DETAIL_CHARS)
         val repo = companionRepository ?: return@run CardActionResult.Invalid("事件记录不可用")
         val now = System.currentTimeMillis()
-        val saved = repo.saveEvent(entity.ownerFriendId.orEmpty(), cleanTitle, cleanDetail, shareable, now, entity.messageId)
+        val saved = repo.saveEvent(entity.ownerFriendId.orEmpty(), cleanTitle, cleanDetail, shareable, now, entity.messageId, occurredAt = payload.occurredAt)
         val result = EventNoteResult(eventId = saved.id, savedAt = now, accepted = true)
         finishAction(
             entity = entity,

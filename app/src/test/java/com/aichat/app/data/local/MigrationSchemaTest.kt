@@ -247,4 +247,43 @@ class MigrationSchemaTest {
         val source = migrationsSource()
         assertTrue(source.substringAfter("val all").contains("MIGRATION_10_11"))
     }
+
+    @Test
+    fun `migration 11 to 12 adds event columns and plan table`() {
+        val v11Tables = tables(schema(11))
+        val v12Tables = tables(schema(12))
+        val migration = migrationsSource().substringAfter("MIGRATION_11_12").substringBefore("val all")
+
+        // 既有表只新增事件列。
+        v12Tables.forEach { (table, v12) ->
+            val v11 = v11Tables[table] ?: return@forEach
+            val added = v12.columns - v11.columns
+            added.forEach { column ->
+                assertTrue(
+                    "v12 new column `$table.$column` missing ALTER in MIGRATION_11_12",
+                    migration.contains("ALTER TABLE `$table` ADD COLUMN `$column`"),
+                )
+            }
+        }
+        listOf("occurredAt", "outcome", "followUp", "askedAt").forEach { col ->
+            assertTrue("expected new v12 event column $col", migration.contains("`$col`"))
+        }
+        // 新增规划方案表与索引。
+        assertTrue("v12 should define plan_items table", v12Tables.containsKey("plan_items"))
+        assertTrue(migration.contains("CREATE TABLE IF NOT EXISTS `plan_items`"))
+        v12Tables.getValue("plan_items").columns.forEach { col ->
+            assertTrue("plan_items migration missing column `$col`", migration.contains("`$col`"))
+        }
+        listOf("index_plan_items_ownerFriendId", "index_plan_items_state", "index_important_events_followUp").forEach { index ->
+            assertTrue("missing index $index", migration.contains(index))
+        }
+        assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
+        assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
+    }
+
+    @Test
+    fun `migration 11 to 12 is registered in all`() {
+        val source = migrationsSource()
+        assertTrue(source.substringAfter("val all").contains("MIGRATION_11_12"))
+    }
 }

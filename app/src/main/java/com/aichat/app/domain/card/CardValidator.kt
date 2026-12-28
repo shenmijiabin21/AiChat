@@ -180,7 +180,8 @@ object CardValidator {
         val detail = obj.str("detail")?.trim().orEmpty()
         if (detail.length > CardProtocol.MAX_EVENT_DETAIL_CHARS) return CardValidation.Invalid("事件详情过长")
         val shareable = obj.bool("shareable") ?: false
-        val payload = EventNotePayload(title, detail, shareable)
+        val occurredAt = obj.long("occurredAt")?.takeIf { it > 0 }
+        val payload = EventNotePayload(title, detail, shareable, occurredAt)
         val normalized = CardCodec.encodeEventPayload(payload)
         return normalize(CardProtocol.TYPE_EVENT_NOTE, normalized) {
             ValidatedCard(CardProtocol.TYPE_EVENT_NOTE, CardProtocol.SCHEMA_VERSION, normalized, event = payload)

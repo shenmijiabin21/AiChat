@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
  * v6 增加：角色业务数据（心情日记、重要事件、学习主题/尝试、本地待办、提醒）；
  * 恢复只还原数据库记录，不重新排程提醒、不重放卡片动作、不触发模型请求。
  * v7 增加：好友扩展角色资料（RoleProfile），旧备份缺少该字段时按空白资料处理。
+ * v8 增加：重要事件的发生时间、结果、跟进状态与追问时间；规划方案（PlanItem）。
  */
 @Serializable
 data class BackupFile(
@@ -34,11 +35,28 @@ data class BackupFile(
     val studyAttempts: List<BackupStudyAttempt> = emptyList(),
     val todoItems: List<BackupTodoItem> = emptyList(),
     val reminders: List<BackupReminder> = emptyList(),
+    val plans: List<BackupPlan> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 7
+        const val SCHEMA_VERSION = 8
     }
 }
+
+@Serializable
+data class BackupPlan(
+    val id: String,
+    val ownerFriendId: String,
+    val title: String,
+    val constraints: String = "",
+    val content: String = "",
+    val state: String = "DRAFT",
+    val version: Int = 1,
+    val changeNote: String? = null,
+    val history: String? = null,
+    val createdAt: Long = 0,
+    val updatedAt: Long = 0,
+    val sourceMessageId: String? = null,
+)
 
 @Serializable
 data class BackupMoodEntry(
@@ -62,6 +80,10 @@ data class BackupImportantEvent(
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
     val sourceMessageId: String? = null,
+    val occurredAt: Long? = null,
+    val outcome: String? = null,
+    val followUp: String = "pending",
+    val askedAt: Long? = null,
 )
 
 @Serializable
@@ -330,6 +352,7 @@ data class BackupStats(
     val capabilities: Int = 0,
     val moods: Int = 0,
     val events: Int = 0,
+    val plans: Int = 0,
     val studyTopics: Int = 0,
     val studyAttempts: Int = 0,
     val todos: Int = 0,

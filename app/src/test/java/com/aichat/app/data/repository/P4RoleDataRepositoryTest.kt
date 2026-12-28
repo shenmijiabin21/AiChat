@@ -64,6 +64,8 @@ class P4RoleDataRepositoryTest {
         override suspend fun upsert(entity: ImportantEventEntity) { items[entity.id] = entity }
         override suspend fun upsertAll(items: List<ImportantEventEntity>) { items.forEach { upsert(it) } }
         override suspend fun setShareable(id: String, shareable: Boolean, now: Long) { items[id]?.let { items[id] = it.copy(shareable = shareable, updatedAt = now) } }
+        override suspend fun setOutcome(id: String, outcome: String?, followUp: String, now: Long) { items[id]?.let { items[id] = it.copy(outcome = outcome, followUp = followUp, updatedAt = now) } }
+        override suspend fun markAsked(id: String, now: Long) { items[id]?.let { items[id] = it.copy(askedAt = now, updatedAt = now) } }
         override suspend fun delete(id: String) { items.remove(id) }
         override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
     }
@@ -151,6 +153,8 @@ class P4RoleDataRepositoryTest {
     private val companionRepository = CompanionRepository(moodDao, eventDao, capabilityRepository)
     private val studyRepository = StudyRepository(studyDao, capabilityRepository)
     private val lifeRepository = LifeRepository(todoDao, reminderDao, scheduler)
+    private val planDao = FakePlanDao()
+    private val planRepository = PlanRepository(planDao)
 
     private suspend fun enable(friendId: String, vararg ids: String) {
         capabilityRepository.save(friendId, RoleCapabilityPolicy.effective(setOf(CapabilityIds.CORE_CHAT) + ids))
@@ -573,5 +577,79 @@ class P4RoleDataRepositoryTest {
         assertEquals("SINGLE", attempt.questionType)
         assertEquals(true, attempt.correct)
         assertEquals("算术", attempt.topicTitle)
+    }
+
+    // ---- P6：事件结果/跟进与规划方案 ----
+
+    @Test
+    fun `event outcome and follow-up state persist and dropped events stop entering context`() = runTest {
+        enable("f1", CapabilityIds.COMPANION_IMPORTANT_EVENTS)
+        val e1 = companionRepository.saveEvent("f1", "周三面试", "产品经理岗位", shareable = true, now = 100, occurredAt = 50)
+        val e2 = companionRepository.saveEvent("f1", "临时约定", "随便聊聊", shareable = true, now = 100)
+        assertEquals("pending", companionRepository.listEvents("f1").first { it.id == e1.id }.followUp)
+        assertEquals(50L, companionRepository.listEvents("f1").first { it.id == e1.id }.occurredAt)
+
+        companionRepository.updateEventOutcome(e1.id, "通过了", com.aichat.app.domain.model.EventFollowUp.DONE, now = 200)
+        val updated = companionRepository.listEvents("f1").first { it.id == e1.id }
+        assertEquals("通过了", updated.outcome)
+        assertEquals("done", updated.followUp)
+        // 已解决的事件仍可进入上下文（带结果），「不再提起」的不再注入。
+        assertTrue(companionRepository.shareableEventsForContext("f1").any { it.id == e1.id })
+        companionRepository.updateEventOutcome(e2.id, null, com.aichat.app.domain.model.EventFollowUp.DROPPED, now = 201)
+        assertFalse(companionRepository.shareableEventsForContext("f1").any { it.id == e2.id })
+        assertTrue(companionRepository.listEvents("f1").any { it.id == e2.id }) // 数据保留
+        // 稍后再聊仍可注入。
+        companionRepository.updateEventOutcome(e2.id, null, com.aichat.app.domain.model.EventFollowUp.REVISIT, now = 202)
+        assertTrue(companionRepository.shareableEventsForContext("f1").any { it.id == e2.id })
+        companionRepository.markEventAsked(e1.id, now = 203)
+        assertEquals(203L, companionRepository.listEvents("f1").first { it.id == e1.id }.askedAt)
+    }
+
+    @Test
+    fun `plan draft and confirmed versions keep history and active plan prefers confirmed`() = runTest {
+        val draft = planRepository.createPlan("f1", "日本七日自由行", "两人、七天、预算 10000 元", "D1 东京；D5 看展", now = 10)
+        assertEquals("DRAFT", draft.state)
+        assertEquals(1, draft.version)
+        assertEquals(draft.id, planRepository.activePlan("f1")?.id)
+
+        val confirmed = planRepository.confirmPlan(draft.id, now = 20)!!
+        assertEquals("CONFIRMED", confirmed.state)
+        assertEquals(2, confirmed.version)
+        assertTrue(confirmed.history!!.contains("确认方案"))
+
+        // 修改生成新版本，保留变更记录，不新建方案。
+        val updated = planRepository.updatePlan(confirmed.id, content = "D1 东京；D5 看展（周五）；D7 大阪", changeNote = "预算改为 8000，保留看展", now = 30)!!
+        assertEquals(3, updated.version)
+        assertEquals(1, planRepository.listPlans("f1").size)
+        assertTrue(updated.history!!.contains("v2：确认方案"))
+        assertTrue(updated.history!!.contains("v3：预算改为 8000"))
+        assertEquals("CONFIRMED", updated.state)
+        assertEquals(updated.id, planRepository.activePlan("f1")?.id)
+
+        // 重开草稿：状态变回 DRAFT，内容不丢。
+        val reopened = planRepository.reopenDraft(updated.id, now = 40)!!
+        assertEquals("DRAFT", reopened.state)
+        assertEquals("D1 东京；D5 看展（周五）；D7 大阪", reopened.content)
+
+        // 两个方案时，activePlan 优先已确认。
+        val other = planRepository.createPlan("f1", "项目 A", content = "草稿", now = 50)
+        planRepository.confirmPlan(other.id, now = 60)
+        assertEquals(other.id, planRepository.activePlan("f1")?.id)
+        // 其他好友隔离。
+        assertTrue(planRepository.listPlans("f2").isEmpty())
+        planRepository.deletePlan(other.id)
+        assertEquals(reopened.id, planRepository.activePlan("f1")?.id)
+    }
+
+    private class FakePlanDao : com.aichat.app.data.local.PlanItemDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.PlanItemEntity>()
+        override fun observeByFriend(friendId: String): Flow<List<com.aichat.app.data.local.PlanItemEntity>> = flowOf(items.values.filter { it.ownerFriendId == friendId })
+        override suspend fun listByFriend(friendId: String) = items.values.filter { it.ownerFriendId == friendId }.sortedByDescending { it.updatedAt }
+        override suspend fun findById(id: String) = items[id]
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun upsert(entity: com.aichat.app.data.local.PlanItemEntity) { items[entity.id] = entity }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.PlanItemEntity>) { items.forEach { upsert(it) } }
+        override suspend fun delete(id: String) { items.remove(id) }
+        override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
     }
 }

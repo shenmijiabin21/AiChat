@@ -59,6 +59,7 @@ object BackupValidator {
             "答题记录" to file.studyAttempts.size,
             "待办" to file.todoItems.size,
             "提醒" to file.reminders.size,
+            "规划方案" to file.plans.size,
         ).forEach { (label, count) ->
             checkLimit(label, count, MAX_ROLE_RECORDS)?.let { return BackupValidation.Invalid(it) }
         }
@@ -91,8 +92,14 @@ object BackupValidator {
             ?.let { return BackupValidation.Invalid("卡片 ${it.cardId.take(12)} 内容超出大小限制") }
         file.moodEntries.firstOrNull { it.mood.length > MAX_ROLE_FIELD_CHARS || (it.note?.length ?: 0) > MAX_ROLE_FIELD_CHARS }
             ?.let { return BackupValidation.Invalid("心情记录内容超出大小限制") }
-        file.importantEvents.firstOrNull { it.title.length > MAX_ROLE_FIELD_CHARS || it.detail.length > MAX_ROLE_FIELD_CHARS }
-            ?.let { return BackupValidation.Invalid("重要事件内容超出大小限制") }
+        file.importantEvents.firstOrNull {
+            it.title.length > MAX_ROLE_FIELD_CHARS || it.detail.length > MAX_ROLE_FIELD_CHARS ||
+                (it.outcome?.length ?: 0) > MAX_ROLE_FIELD_CHARS
+        }?.let { return BackupValidation.Invalid("重要事件内容超出大小限制") }
+        file.plans.firstOrNull {
+            it.title.length > MAX_ROLE_FIELD_CHARS || it.constraints.length > MAX_ROLE_FIELD_CHARS ||
+                it.content.length > MAX_ROLE_FIELD_CHARS * 2 || (it.history?.length ?: 0) > MAX_ROLE_FIELD_CHARS
+        }?.let { return BackupValidation.Invalid("规划方案内容超出大小限制") }
         file.studyAttempts.firstOrNull { it.question.length > MAX_ROLE_FIELD_CHARS || it.userAnswer.length > MAX_ROLE_FIELD_CHARS }
             ?.let { return BackupValidation.Invalid("答题记录内容超出大小限制") }
         file.todoItems.firstOrNull { it.title.length > MAX_ROLE_FIELD_CHARS || it.notes.length > MAX_ROLE_FIELD_CHARS }
@@ -117,7 +124,8 @@ object BackupValidator {
             file.studyTopics.count { it.ownerFriendId !in friendIds } +
             file.studyAttempts.count { it.ownerFriendId !in friendIds } +
             file.todoItems.count { it.ownerFriendId !in friendIds } +
-            file.reminders.count { it.ownerFriendId !in friendIds }
+            file.reminders.count { it.ownerFriendId !in friendIds } +
+            file.plans.count { it.ownerFriendId !in friendIds }
         if (orphanRoleRecords > 0) warnings += "跳过 $orphanRoleRecords 条指向不存在好友的角色记录"
         val orphanGroupMemberThreads = file.groupMembers.map { it.threadId }.toSet() - threadIds
         if (orphanGroupMemberThreads.isNotEmpty()) warnings += "跳过 ${orphanGroupMemberThreads.size} 个无效群成员引用"

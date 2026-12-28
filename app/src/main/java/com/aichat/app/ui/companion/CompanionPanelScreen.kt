@@ -1,6 +1,9 @@
 package com.aichat.app.ui.companion
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -100,6 +103,7 @@ fun CompanionPanelScreen(
                 events = events,
                 canUse = viewModel.canUseEvents,
                 onToggleShareable = viewModel::setEventShareable,
+                onUpdateOutcome = viewModel::updateEventOutcome,
                 onDelete = viewModel::deleteEvent,
                 onClear = { pendingClearEvents = true },
             )
@@ -222,10 +226,14 @@ private fun EventTab(
     events: List<ImportantEvent>,
     canUse: Boolean,
     onToggleShareable: (ImportantEvent, Boolean) -> Unit,
+    onUpdateOutcome: (ImportantEvent, String?, String) -> Unit,
     onDelete: (String) -> Unit,
     onClear: () -> Unit,
 ) {
     val style = LocalGlassStyle.current
+    var editingOutcome by remember { mutableStateOf<ImportantEvent?>(null) }
+    var outcomeText by remember { mutableStateOf("") }
+    var outcomeFollowUp by remember { mutableStateOf(com.aichat.app.domain.model.EventFollowUp.PENDING) }
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(top = 6.dp),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -250,12 +258,38 @@ private fun EventTab(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(event.title, style = MaterialTheme.typography.titleMedium, color = style.textPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(
+                            com.aichat.app.domain.model.EventFollowUp.label(event.followUp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when (event.followUp) {
+                                com.aichat.app.domain.model.EventFollowUp.DONE -> style.success
+                                com.aichat.app.domain.model.EventFollowUp.DROPPED -> style.textSecondary
+                                else -> style.accent
+                            },
+                        )
                         IconButton(onClick = { onDelete(event.id) }) {
                             Icon(Icons.Filled.Delete, contentDescription = "删除事件", tint = style.danger)
                         }
                     }
                     if (event.detail.isNotBlank()) Text(event.detail, style = MaterialTheme.typography.bodyMedium, color = style.textPrimary)
-                    Text(formatDay(event.createdAt), style = MaterialTheme.typography.labelSmall, color = style.textSecondary)
+                    if (!event.outcome.isNullOrBlank()) {
+                        Text("结果/进展：${event.outcome}", style = MaterialTheme.typography.bodySmall, color = style.success)
+                    }
+                    Text(
+                        "发生于 ${formatDay(event.effectiveTime)} · 记录于 ${formatDay(event.createdAt)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = style.textSecondary,
+                    )
+                    Text(
+                        "更新结果与跟进",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = style.accent,
+                        modifier = Modifier.androidxClickable {
+                            editingOutcome = event
+                            outcomeText = event.outcome.orEmpty()
+                            outcomeFollowUp = event.followUp
+                        }.padding(vertical = 4.dp),
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -272,7 +306,56 @@ private fun EventTab(
             }
         }
     }
+
+    editingOutcome?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingOutcome = null },
+            title = { Text("更新「${target.title}」的结果") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = outcomeText,
+                        onValueChange = { outcomeText = it.take(500) },
+                        label = { Text("后续进展 / 结果（可选）") },
+                        placeholder = { Text("如：面试通过了 / 已经改到下周三") },
+                        maxLines = 4,
+                        colors = glassTextFieldColors(),
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        com.aichat.app.domain.model.EventFollowUp.options.forEach { (value, label) ->
+                            val selected = outcomeFollowUp == value
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) style.onAccent else style.textPrimary,
+                                modifier = Modifier
+                                    .glass(RoundedCornerShape(12.dp), strong = true, elevation = 0.dp)
+                                    .then(if (selected) Modifier.background(style.accent, RoundedCornerShape(12.dp)) else Modifier)
+                                    .androidxClickable { outcomeFollowUp = value }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onUpdateOutcome(target, outcomeText.trim().ifEmpty { null }, outcomeFollowUp)
+                    editingOutcome = null
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editingOutcome = null }) { Text("取消") } },
+        )
+    }
 }
+
+private fun androidx.compose.ui.Modifier.androidxBackground(
+    color: androidx.compose.ui.graphics.Color,
+    shape: androidx.compose.foundation.shape.RoundedCornerShape,
+): androidx.compose.ui.Modifier = this.background(color, shape)
 
 @Composable
 private fun GreetingTab(

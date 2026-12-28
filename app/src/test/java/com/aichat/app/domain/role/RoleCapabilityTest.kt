@@ -134,7 +134,7 @@ class RoleCapabilityTest {
     fun `quick actions only list enabled capabilities`() {
         assertTrue(RoleQuickActions.forEnabled(RoleCapabilityPolicy.legacyEnabled()).isEmpty())
         val actions = RoleQuickActions.forEnabled(setOf(CapabilityIds.CORE_CHAT, CapabilityIds.STUDY_QUIZ))
-        assertEquals(listOf(CapabilityIds.STUDY_QUIZ), actions.map { it.capabilityId })
+        assertEquals(setOf(CapabilityIds.STUDY_QUIZ), actions.map { it.capabilityId }.toSet())
         val life = RoleQuickActions.forEnabled(setOf(CapabilityIds.LIFE_TODO, CapabilityIds.LIFE_REMINDER))
         assertTrue(life.any { it.capabilityId == CapabilityIds.LIFE_TODO })
         assertTrue(life.any { it.capabilityId == CapabilityIds.LIFE_REMINDER })

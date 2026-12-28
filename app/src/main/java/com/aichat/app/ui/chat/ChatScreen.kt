@@ -522,6 +522,46 @@ fun ChatScreen(
                 }
             }
 
+            // 本轮参考（P6-02）：展示本轮将带入请求的资料，可单次移除某条；只在主私聊/共享话题有资料时出现。
+            val activeReferences = state.references.filter { it.id !in state.excludedReferenceIds }
+            if (!state.isGroup && activeReferences.isNotEmpty() && !state.isGenerating) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "本轮参考",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary,
+                    )
+                    activeReferences.forEach { ref ->
+                        Row(
+                            Modifier.glass(CircleShape, elevation = 1.dp)
+                                .clickable { viewModel.excludeReference(ref.id) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "${ref.category}：${ref.label.take(16)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = glass.textPrimary,
+                            )
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "本次不参考",
+                                tint = glass.textSecondary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             // 角色能力快捷入口：仅私聊且好友启用了对应已实现能力时显示；点击只填入提示，不自动发送。
             val quickActions = if (state.isGroup) emptyList() else {
                 com.aichat.app.domain.role.RoleQuickActions.forEnabled(state.enabledCapabilities)
@@ -548,7 +588,7 @@ fun ChatScreen(
                         }
                         Row(
                             Modifier.glass(CircleShape, elevation = 2.dp).touchGlint()
-                                .clickable { viewModel.applyQuickPrompt(action.prompt) }
+                                .clickable { viewModel.applyQuickAction(action, action.focus) }
                                 .padding(horizontal = 13.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),

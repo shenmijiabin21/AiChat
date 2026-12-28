@@ -5,6 +5,7 @@ import com.aichat.app.data.local.ImportantEventEntity
 import com.aichat.app.data.local.MoodEntryDao
 import com.aichat.app.data.local.MoodEntryEntity
 import com.aichat.app.domain.model.GreetingPrompts
+import com.aichat.app.domain.model.EventFollowUp
 import com.aichat.app.domain.model.ImportantEvent
 import com.aichat.app.domain.model.MoodEntry
 import com.aichat.app.domain.role.ReminderTime
@@ -87,6 +88,7 @@ class CompanionRepository @Inject constructor(
         shareable: Boolean = false,
         now: Long = System.currentTimeMillis(),
         sourceMessageId: String? = null,
+        occurredAt: Long? = null,
     ): ImportantEvent {
         val entity = ImportantEventEntity(
             id = UUID.randomUUID().toString(),
@@ -97,6 +99,7 @@ class CompanionRepository @Inject constructor(
             createdAt = now,
             updatedAt = now,
             sourceMessageId = sourceMessageId,
+            occurredAt = occurredAt?.takeIf { it > 0 } ?: now,
         )
         eventDao.upsert(entity)
         return entity.toDomain()
@@ -106,18 +109,36 @@ class CompanionRepository @Inject constructor(
         eventDao.setShareable(id, shareable, now)
     }
 
+    /** 记录事件后续结果并更新跟进状态（已解决 / 稍后再聊 / 不再提起 / 待跟进）。 */
+    suspend fun updateEventOutcome(
+        id: String,
+        outcome: String?,
+        followUp: String,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val cleanOutcome = outcome?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+        eventDao.setOutcome(id, cleanOutcome, EventFollowUp.normalize(followUp), now)
+    }
+
+    /** 标记该事件已被问过结果（避免反复追问同一件事）。 */
+    suspend fun markEventAsked(id: String, now: Long = System.currentTimeMillis()) {
+        eventDao.markAsked(id, now)
+    }
+
     suspend fun deleteEvent(id: String) = eventDao.delete(id)
 
     suspend fun deleteAllEvents(friendId: String) = eventDao.deleteByFriend(friendId)
 
     /**
      * 可进入上下文的已分享事件（仅当好友启用了重要回忆能力）。
-     * 不在事件能力启用时返回空；关闭时不会注入。
+     * 不再提起（dropped）的事件不进入上下文；不在事件能力启用时返回空。
      */
     suspend fun shareableEventsForContext(friendId: String): List<ImportantEvent> {
         val enabled = capabilityRepository.enabledFor(friendId)
         if (!RoleCapabilityPolicy.canUse(enabled, com.aichat.app.domain.role.CapabilityIds.COMPANION_IMPORTANT_EVENTS)) return emptyList()
-        return eventDao.listShareableByFriend(friendId).map { it.toDomain() }
+        return eventDao.listShareableByFriend(friendId)
+            .map { it.toDomain() }
+            .filter { it.followUp != EventFollowUp.DROPPED }
     }
 
     /** 问候提示保存在 friend_capabilities 的 configJson 中（companion.greeting）。 */
@@ -142,5 +163,6 @@ class CompanionRepository @Inject constructor(
     private fun ImportantEventEntity.toDomain() = ImportantEvent(
         id = id, ownerFriendId = ownerFriendId, title = title, detail = detail,
         shareable = shareable, createdAt = createdAt, updatedAt = updatedAt, sourceMessageId = sourceMessageId,
+        occurredAt = occurredAt, outcome = outcome, followUp = EventFollowUp.normalize(followUp), askedAt = askedAt,
     )
 }

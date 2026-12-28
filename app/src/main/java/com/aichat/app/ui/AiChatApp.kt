@@ -198,13 +198,35 @@ fun AiChatApp(animateLaunch: Boolean = true) {
                 }
                 composable("panel/{panel}/{friendId}") { entry ->
                     val panel = entry.arguments?.getString("panel").orEmpty()
+                    val friendId = entry.arguments?.getString("friendId").orEmpty()
                     when (panel) {
                         "companion" -> com.aichat.app.ui.companion.CompanionPanelScreen(onBack = { navController.popBackStack() })
-                        "study" -> com.aichat.app.ui.study.StudyPanelScreen(onBack = { navController.popBackStack() })
+                        "study" -> com.aichat.app.ui.study.StudyPanelScreen(
+                            onBack = { navController.popBackStack() },
+                            onContinuePractice = { topic ->
+                                // 继续练习：返回该好友私聊并填入针对性提示，由用户确认后发送（P6-05）。
+                                val prompt = "继续复习「$topic」：先回顾我上次做错的题，再讲一遍要点并给出一道针对性练习。"
+                                val focus = com.aichat.app.domain.role.RoleFocus(
+                                    com.aichat.app.domain.role.FocusType.WEAK_STUDY, topic,
+                                )
+                                navController.navigate(
+                                    "chat/$friendId?prompt=${android.net.Uri.encode(prompt)}&focus=${android.net.Uri.encode(com.aichat.app.domain.role.RoleFocus.encode(focus))}"
+                                ) {
+                                    popUpTo("panel/{panel}/{friendId}") { inclusive = true }
+                                }
+                            },
+                        )
                         "life" -> com.aichat.app.ui.life.LifePanelScreen(onBack = { navController.popBackStack() })
                     }
                 }
-                composable("chat/{threadId}?messageId={messageId}") { entry ->
+                composable(
+                    route = "chat/{threadId}?messageId={messageId}&prompt={prompt}&focus={focus}",
+                    arguments = listOf(
+                        androidx.navigation.navArgument("messageId") { nullable = true; defaultValue = null },
+                        androidx.navigation.navArgument("prompt") { nullable = true; defaultValue = null },
+                        androidx.navigation.navArgument("focus") { nullable = true; defaultValue = null },
+                    ),
+                ) { entry ->
                     com.aichat.app.ui.chat.ChatScreen(
                         onBack = { navController.popBackStack() },
                         settings = settings,

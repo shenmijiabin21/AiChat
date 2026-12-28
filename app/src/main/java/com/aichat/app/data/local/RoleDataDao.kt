@@ -63,10 +63,43 @@ interface ImportantEventDao {
     @Query("UPDATE important_events SET shareable = :shareable, updatedAt = :now WHERE id = :id")
     suspend fun setShareable(id: String, shareable: Boolean, now: Long)
 
+    @Query("UPDATE important_events SET outcome = :outcome, followUp = :followUp, updatedAt = :now WHERE id = :id")
+    suspend fun setOutcome(id: String, outcome: String?, followUp: String, now: Long)
+
+    @Query("UPDATE important_events SET askedAt = :now, updatedAt = :now WHERE id = :id")
+    suspend fun markAsked(id: String, now: Long)
+
     @Query("DELETE FROM important_events WHERE id = :id")
     suspend fun delete(id: String)
 
     @Query("DELETE FROM important_events WHERE ownerFriendId = :friendId")
+    suspend fun deleteByFriend(friendId: String)
+}
+
+@Dao
+interface PlanItemDao {
+    @Query("SELECT * FROM plan_items WHERE ownerFriendId = :friendId ORDER BY updatedAt DESC")
+    fun observeByFriend(friendId: String): Flow<List<PlanItemEntity>>
+
+    @Query("SELECT * FROM plan_items WHERE ownerFriendId = :friendId ORDER BY updatedAt DESC")
+    suspend fun listByFriend(friendId: String): List<PlanItemEntity>
+
+    @Query("SELECT * FROM plan_items WHERE id = :id")
+    suspend fun findById(id: String): PlanItemEntity?
+
+    @Query("SELECT * FROM plan_items")
+    suspend fun listAll(): List<PlanItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: PlanItemEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<PlanItemEntity>)
+
+    @Query("DELETE FROM plan_items WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM plan_items WHERE ownerFriendId = :friendId")
     suspend fun deleteByFriend(friendId: String)
 }
 

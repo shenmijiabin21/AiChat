@@ -30,7 +30,63 @@ data class ImportantEvent(
     val createdAt: Long,
     val updatedAt: Long,
     val sourceMessageId: String? = null,
-)
+    /** 事件实际发生/约定时间（可空则用 createdAt）。 */
+    val occurredAt: Long? = null,
+    /** 后续进展或结果（用户补充）。 */
+    val outcome: String? = null,
+    /** 跟进状态：pending / done / revisit / dropped。 */
+    val followUp: String = EventFollowUp.PENDING,
+    /** 最近一次被问及结果的时间（避免重复追问）。 */
+    val askedAt: Long? = null,
+) {
+    val isOpen: Boolean get() = followUp == EventFollowUp.PENDING || followUp == EventFollowUp.REVISIT
+    /** 展示/提示词用的发生时间（无则回退到创建时间）。 */
+    val effectiveTime: Long get() = occurredAt?.takeIf { it > 0 } ?: createdAt
+}
+
+object EventFollowUp {
+    const val PENDING = "pending"
+    const val DONE = "done"
+    const val REVISIT = "revisit"
+    const val DROPPED = "dropped"
+
+    val options: List<Pair<String, String>> = listOf(
+        PENDING to "待跟进",
+        DONE to "已解决",
+        REVISIT to "稍后再聊",
+        DROPPED to "不再提起",
+    )
+
+    fun label(value: String): String = options.firstOrNull { it.first == value }?.second ?: value
+
+    fun normalize(value: String?): String =
+        options.firstOrNull { it.first == value }?.first ?: PENDING
+}
+
+/** 生活/旅行规划方案：区分草稿与已确认稿，记录版本与变更摘要；由用户确认后写入。 */
+data class PlanItem(
+    val id: String,
+    val ownerFriendId: String,
+    val title: String,
+    val constraints: String = "",
+    val content: String = "",
+    val state: String = PlanState.DRAFT,
+    val version: Int = 1,
+    val changeNote: String? = null,
+    val history: String? = null,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val sourceMessageId: String? = null,
+) {
+    val isConfirmed: Boolean get() = state == PlanState.CONFIRMED
+}
+
+object PlanState {
+    const val DRAFT = "DRAFT"
+    const val CONFIRMED = "CONFIRMED"
+
+    fun label(value: String): String = if (value == CONFIRMED) "已确认" else "草稿"
+}
 
 /** 辅导老师：学习主题（按好友隔离，用于进度统计与薄弱点）。 */
 data class StudyTopic(

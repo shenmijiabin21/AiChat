@@ -360,19 +360,37 @@ object RoleProfileCodec {
     fun exceedsLimit(profile: RoleProfile): Boolean = totalChars(profile) > MAX_TOTAL_CHARS
 }
 
+/**
+ * 角色资料按用途拆分的提示段落（P6-01）：
+ * 超预算时可独立取舍——表达习惯与性格优先于长篇背景，避免整段被尾部截断。
+ */
+data class RoleProfileSections(
+    val identity: String,
+    val expression: String,
+    val personality: String,
+    val background: String,
+) {
+    val text: String get() = listOf(identity, expression, personality, background).filter { it.isNotBlank() }.joinToString("\n")
+}
+
 /** 把扩展角色资料组合成系统提示中的独立段落；全部为空时返回空串。 */
 object RoleProfilePrompt {
-    fun compose(profile: RoleProfile): String {
-        if (profile.isBlank) return ""
-        val parts = mutableListOf<String>()
+    fun compose(profile: RoleProfile): String = composeSections(profile).text
+
+    fun composeSections(profile: RoleProfile): RoleProfileSections {
+        if (profile.isBlank) return RoleProfileSections("", "", "", "")
+        val identityParts = mutableListOf<String>()
+        val expressionParts = mutableListOf<String>()
+        val personalityParts = mutableListOf<String>()
+        val backgroundParts = mutableListOf<String>()
 
         profile.freeDescription.trim().takeIf { it.isNotEmpty() }?.let {
-            parts += "【角色描述】$it"
+            identityParts += "【角色描述】$it"
         }
 
-        fun section(title: String, lines: List<Pair<String, String>>) {
+        fun section(title: String, lines: List<Pair<String, String>>, target: MutableList<String>) {
             if (lines.isEmpty()) return
-            parts += buildString {
+            target += buildString {
                 append("【").append(title).append("】\n")
                 lines.forEach { (label, value) -> append(label).append("：").append(value).append('\n') }
             }.trimEnd()
@@ -390,6 +408,7 @@ object RoleProfilePrompt {
                 line("种族", profile.species),
                 line("职业", profile.occupation),
             ),
+            identityParts,
         )
         section(
             "外貌形象",
@@ -400,6 +419,7 @@ object RoleProfilePrompt {
                 line("外貌特征", profile.appearanceFeatures),
                 line("形象描述", profile.appearanceDescription),
             ),
+            backgroundParts,
         )
         section(
             "世界观",
@@ -410,6 +430,7 @@ object RoleProfilePrompt {
                 line("世界规则", profile.worldRules),
                 line("知识边界", profile.knowledgeBoundary),
             ),
+            backgroundParts,
         )
 
         val personalityLines = listOfNotNull(
@@ -422,7 +443,7 @@ object RoleProfilePrompt {
             line("情境表现", profile.situationalBehavior),
         )
         if (personalityLines.isNotEmpty()) {
-            parts += buildString {
+            personalityParts += buildString {
                 append("【核心性格】\n")
                 personalityLines.forEach { (label, value) -> append(label).append("：").append(value).append('\n') }
                 append("性格要求：用户明确写下的具体情境描述和例外优先于一般性格倾向；")
@@ -440,6 +461,7 @@ object RoleProfilePrompt {
                 line("工作或学习经历", profile.workStudyExperience),
                 line("人生转折", profile.lifeTurningPoint),
             ),
+            backgroundParts,
         )
         section(
             "偏好与特长",
@@ -449,6 +471,7 @@ object RoleProfilePrompt {
                 line("擅长领域", profile.specialties),
                 line("在意的事情", profile.caresAbout),
             ),
+            personalityParts,
         )
 
         val hasMode = profile.relationshipMode.isNotBlank()
@@ -465,7 +488,7 @@ object RoleProfilePrompt {
             line("相处边界", profile.relationshipBoundaries),
         )
         if (relationshipLines.isNotEmpty()) {
-            parts += buildString {
+            personalityParts += buildString {
                 append("【双方关系】\n")
                 relationshipLines.forEach { (label, value) -> append(label).append("：").append(value).append('\n') }
             }.trimEnd()
@@ -479,7 +502,7 @@ object RoleProfilePrompt {
                 "示例对话（仅用于说明表达风格，不要逐字照搬）" to "\n$it"
             },
         )
-        section("表达习惯", expressionLines)
+        section("表达习惯", expressionLines, expressionParts)
 
         section(
             "生活与目标",
@@ -491,6 +514,7 @@ object RoleProfilePrompt {
                 line("短期计划", profile.shortTermPlans),
                 line("长期梦想", profile.longTermDreams),
             ),
+            backgroundParts,
         )
         section(
             "行为方式",
@@ -498,6 +522,7 @@ object RoleProfilePrompt {
                 line("主动倾向", profile.proactiveTendency),
                 line("回复节奏", profile.replyPacing),
             ),
+            personalityParts,
         )
         section(
             "自定义设定",
@@ -505,8 +530,14 @@ object RoleProfilePrompt {
                 line("特殊要求", profile.specialRequirements),
                 line("行为边界", profile.behaviorBoundaries),
             ),
+            identityParts,
         )
-        return parts.joinToString("\n")
+        return RoleProfileSections(
+            identity = identityParts.joinToString("\n"),
+            expression = expressionParts.joinToString("\n"),
+            personality = personalityParts.joinToString("\n"),
+            background = backgroundParts.joinToString("\n"),
+        )
     }
 }
 

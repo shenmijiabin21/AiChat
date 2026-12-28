@@ -169,6 +169,8 @@ data class EventNotePayload(
     val detail: String = "",
     /** 用户确认后是否允许作为上下文/记忆使用；默认不自动外发。 */
     val shareable: Boolean = false,
+    /** 事件发生时的时间描述或毫秒时间（可选，由模型从上下文推断或用户填写）。 */
+    val occurredAt: Long? = null,
 )
 
 @Serializable

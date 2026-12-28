@@ -282,5 +282,28 @@ object Migrations {
         }
     }
 
-    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
+    /**
+     * 12（v0.8.0 / P6）：重要事件补充发生时间、结果、跟进状态与追问时间；新增规划方案表。
+     * 旧事件保持 pending 跟进状态、occurredAt 为空；只新增列/表，不重建不删除。
+     */
+    val MIGRATION_11_12 = object : Migration(11, 12) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `important_events` ADD COLUMN `occurredAt` INTEGER")
+            db.execSQL("ALTER TABLE `important_events` ADD COLUMN `outcome` TEXT")
+            db.execSQL("ALTER TABLE `important_events` ADD COLUMN `followUp` TEXT NOT NULL DEFAULT 'pending'")
+            db.execSQL("ALTER TABLE `important_events` ADD COLUMN `askedAt` INTEGER")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_important_events_followUp` ON `important_events` (`followUp`)")
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `plan_items` (`id` TEXT NOT NULL, `ownerFriendId` TEXT NOT NULL, " +
+                    "`title` TEXT NOT NULL, `constraints` TEXT NOT NULL, `content` TEXT NOT NULL, `state` TEXT NOT NULL, " +
+                    "`version` INTEGER NOT NULL, `changeNote` TEXT, `history` TEXT, `createdAt` INTEGER NOT NULL, " +
+                    "`updatedAt` INTEGER NOT NULL, `sourceMessageId` TEXT, PRIMARY KEY(`id`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_plan_items_ownerFriendId` ON `plan_items` (`ownerFriendId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_plan_items_state` ON `plan_items` (`state`)")
+        }
+    }
+
+    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
 }

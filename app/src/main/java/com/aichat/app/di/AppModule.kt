@@ -112,6 +112,9 @@ object AppModule {
     fun provideImportantEventDao(db: AiChatDatabase): com.aichat.app.data.local.ImportantEventDao = db.importantEventDao()
 
     @Provides
+    fun providePlanItemDao(db: AiChatDatabase): com.aichat.app.data.local.PlanItemDao = db.planItemDao()
+
+    @Provides
     fun provideStudyDao(db: AiChatDatabase): com.aichat.app.data.local.StudyDao = db.studyDao()
 
     @Provides
@@ -209,10 +212,11 @@ object AppModule {
         studyDao: com.aichat.app.data.local.StudyDao,
         todoDao: com.aichat.app.data.local.TodoDao,
         reminderDao: com.aichat.app.data.local.ReminderDao,
+        planItemDao: com.aichat.app.data.local.PlanItemDao,
     ): com.aichat.app.data.repository.FriendRepository =
         com.aichat.app.data.repository.FriendRepository(
             friendDao, threadDao, messageDao, memoryDao, avatarStore, groupMemberDao, tx, settingsStore,
             capabilityRepository, capabilityDao, messageCardDao, cardActionReceiptDao,
-            moodEntryDao, importantEventDao, studyDao, todoDao, reminderDao,
+            moodEntryDao, importantEventDao, studyDao, todoDao, reminderDao, planItemDao = planItemDao,
         )
 }
