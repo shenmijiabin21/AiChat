@@ -11,6 +11,8 @@ import com.aichat.app.domain.model.MessageSender
 import com.aichat.app.domain.model.MessageStatus
 import com.aichat.app.domain.role.RoleCapabilityPolicy
 import com.aichat.app.domain.role.RoleCapabilityRegistry
+import com.aichat.app.domain.role.RoleProfile
+import com.aichat.app.domain.role.RoleProfileCodec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
@@ -103,6 +105,8 @@ class FriendRepository @Inject constructor(
         autoRead: Boolean = false,
         /** 新建好友时使用的角色模板 id；只用于决定新好友的初始能力与来源，不影响已有好友。 */
         templateId: String? = null,
+        /** 角色扩展资料（P5）；留空时保留旧值，旧好友行为不变。 */
+        profile: RoleProfile? = null,
     ): Friend {
         val existing = id?.let { friendDao.findById(it) }
         val now = System.currentTimeMillis()
@@ -132,6 +136,11 @@ class FriendRepository @Inject constructor(
             ttsRate = ttsRate?.takeIf { it > 0f },
             autoRead = autoRead,
             templateId = templateId?.trim()?.takeIf { it.isNotBlank() } ?: existing?.templateId,
+            // 显式传入空白资料（用户清空了所有扩展字段）时保存为 null；未传入（profile == null）时保留旧值。
+            profileJson = when {
+                profile != null -> profile.takeUnless { it.isBlank }?.let { RoleProfileCodec.encode(it) }
+                else -> existing?.profileJson
+            },
         )
         friendDao.upsert(entity)
         if (existing == null) {
@@ -244,6 +253,7 @@ class FriendRepository @Inject constructor(
             ttsRate = dto.ttsRate,
             autoRead = dto.autoRead,
             templateId = dto.templateId,
+            profileJson = dto.profile?.takeUnless { it.isBlank }?.let { RoleProfileCodec.encode(it) },
         )
         val saved = save(entity)
         if (dto.capabilities != null) {

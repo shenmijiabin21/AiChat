@@ -72,4 +72,29 @@ class FriendConfigCodecTest {
         assertNull(decoded!!.capabilities)
         assertNull(decoded.templateId)
     }
+
+    @Test
+    fun `profile round trips through config with schema version 3`() {
+        val profile = com.aichat.app.domain.role.RoleProfile(
+            occupation = "插画师",
+            worldEra = "近未来",
+            personalityTags = listOf("慢热", "爱吐槽"),
+            personalityTraits = mapOf("social" to -1, "humor" to 2),
+            initialRelationship = "旅行中认识的朋友",
+            relationshipMode = com.aichat.app.domain.role.RoleProfile.RELATIONSHIP_DYNAMIC,
+        )
+        val withProfile = FriendConfigExport.fromEntity(entity).copy(profile = profile)
+        val json = FriendConfigCodec.encode(withProfile)
+        assert(json.contains("\"schemaVersion\": 3"))
+        assert(!json.contains("apiKey", ignoreCase = true))
+        val decoded = FriendConfigCodec.decode(json)
+        assertNotNull(decoded)
+        assertEquals(profile, decoded!!.profile)
+    }
+
+    @Test
+    fun `config schema version 4 is rejected as too new`() {
+        val raw = """{"schemaVersion":4,"name":"未来好友"}"""
+        assertNull(FriendConfigCodec.decode(raw))
+    }
 }

@@ -1,5 +1,6 @@
 package com.aichat.app.data.local
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -208,9 +209,42 @@ class MigrationSchemaTest {
 
     @Test
     fun `migration 9 to 10 does not drop tables or delete data`() {
-        val migration = migrationsSource().substringAfter("MIGRATION_9_10").substringBefore("val all")
+        val migration = migrationsSource().substringAfter("MIGRATION_9_10").substringBefore("MIGRATION_10_11")
         assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
         assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
         assertFalse(migration.contains("ALTER TABLE", ignoreCase = true))
+    }
+
+    @Test
+    fun `migration 10 to 11 adds profileJson column only`() {
+        val v10Tables = tables(schema(10))
+        val v11Tables = tables(schema(11))
+        val migration = migrationsSource().substringAfter("MIGRATION_10_11").substringBefore("val all")
+
+        var checked = 0
+        v11Tables.forEach { (table, v11) ->
+            val v10 = v10Tables[table] ?: run {
+                // 不允许 v11 突然新增未说明的表
+                throw AssertionError("unexpected new table $table in v11")
+            }
+            val added = v11.columns - v10.columns
+            added.forEach { column ->
+                checked++
+                assertTrue(
+                    "v11 new column `$table.$column` missing ALTER in MIGRATION_10_11",
+                    migration.contains("ALTER TABLE `$table` ADD COLUMN `$column`"),
+                )
+            }
+        }
+        assertEquals(1, checked)
+        assertTrue(migration.contains("ALTER TABLE `friends` ADD COLUMN `profileJson` TEXT"))
+        assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
+        assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
+    }
+
+    @Test
+    fun `migration 10 to 11 is registered in all`() {
+        val source = migrationsSource()
+        assertTrue(source.substringAfter("val all").contains("MIGRATION_10_11"))
     }
 }

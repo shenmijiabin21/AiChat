@@ -80,6 +80,9 @@ object BackupValidator {
         // 字段与载荷大小限制。
         file.friends.firstOrNull { it.name.length > MAX_FIELD_CHARS || it.systemPrompt.length > MAX_FIELD_CHARS }
             ?.let { return BackupValidation.Invalid("好友「${it.name.take(20)}」内容超出大小限制") }
+        file.friends.firstOrNull { friend ->
+            friend.profile?.let { com.aichat.app.domain.role.RoleProfileCodec.exceedsLimit(it) } == true
+        }?.let { return BackupValidation.Invalid("好友「${it.name.take(20)}」的角色资料超出大小限制") }
         file.messages.firstOrNull { it.content.length > MAX_MESSAGE_CHARS || (it.reasoningContent?.length ?: 0) > MAX_MESSAGE_CHARS }
             ?.let { return BackupValidation.Invalid("消息 ${it.id.take(12)} 内容超出单条大小限制") }
         file.memories.firstOrNull { it.content.length > MAX_FIELD_CHARS }

@@ -31,6 +31,8 @@ object PersonaFields {
         friend.backgroundStory?.trim()?.takeIf { it.isNotEmpty() }?.let {
             parts += "【角色背景】$it"
         }
+        com.aichat.app.domain.role.RoleProfilePrompt.compose(friend.profile)
+            .takeIf { it.isNotBlank() }?.let { parts += it }
         return parts.joinToString("\n")
     }
 }

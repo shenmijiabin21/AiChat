@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
  * 卡片恢复只还原状态，不自动重放任何历史动作。
  * v6 增加：角色业务数据（心情日记、重要事件、学习主题/尝试、本地待办、提醒）；
  * 恢复只还原数据库记录，不重新排程提醒、不重放卡片动作、不触发模型请求。
+ * v7 增加：好友扩展角色资料（RoleProfile），旧备份缺少该字段时按空白资料处理。
  */
 @Serializable
 data class BackupFile(
@@ -35,7 +36,7 @@ data class BackupFile(
     val reminders: List<BackupReminder> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 6
+        const val SCHEMA_VERSION = 7
     }
 }
 
@@ -247,6 +248,7 @@ data class BackupFriend(
     val ttsRate: Float? = null,
     val autoRead: Boolean = false,
     val templateId: String? = null,
+    val profile: com.aichat.app.domain.role.RoleProfile? = null,
 )
 
 @Serializable

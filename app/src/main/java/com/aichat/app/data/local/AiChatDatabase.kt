@@ -25,7 +25,7 @@ import androidx.room.TypeConverters
         TodoItemEntity::class,
         ReminderEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 @TypeConverters(Converter::class)

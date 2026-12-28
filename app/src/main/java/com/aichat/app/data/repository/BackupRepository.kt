@@ -177,6 +177,7 @@ class BackupRepository @Inject constructor(
                 replyLength = it.replyLength, backgroundStory = it.backgroundStory,
                 ttsLanguage = it.ttsLanguage, ttsVoice = it.ttsVoice, ttsRate = it.ttsRate,
                 autoRead = it.autoRead, templateId = it.templateId,
+                profile = com.aichat.app.domain.role.RoleProfileCodec.decode(it.profileJson)?.takeUnless { p -> p.isBlank },
             )
         }
         val threads = threadDao.listAll().map {
@@ -410,6 +411,7 @@ class BackupRepository @Inject constructor(
                         ttsLanguage = f.ttsLanguage, ttsVoice = f.ttsVoice, ttsRate = f.ttsRate,
                         autoRead = f.autoRead,
                         templateId = f.templateId,
+                        profileJson = f.profile?.takeUnless { it.isBlank }?.let { com.aichat.app.domain.role.RoleProfileCodec.encode(it) },
                     )
                 )
             }

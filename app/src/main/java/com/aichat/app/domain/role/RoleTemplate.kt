@@ -105,6 +105,19 @@ object RoleTemplateRegistry {
 
     fun find(id: String?): RoleTemplate? = id?.let { byId[it] }
 
+    /** 模板将应用的人设字段（用于应用前的差异/冲突确认）。 */
+    fun fieldsOf(template: RoleTemplate): Map<String, String> = buildMap {
+        put(com.aichat.app.domain.role.RoleDraftKeys.NAME, template.suggestedName)
+        put(com.aichat.app.domain.role.RoleDraftKeys.SIGNATURE, template.signature)
+        put(com.aichat.app.domain.role.RoleDraftKeys.SYSTEM_PROMPT, template.systemPrompt)
+        put(com.aichat.app.domain.role.RoleDraftKeys.GREETING, template.greeting)
+        put(com.aichat.app.domain.role.RoleDraftKeys.CALL_SELF, template.callSelf.orEmpty())
+        put(com.aichat.app.domain.role.RoleDraftKeys.CALL_USER, template.callUser.orEmpty())
+        put(com.aichat.app.domain.role.RoleDraftKeys.SPEAKING_STYLE, template.speakingStyle.orEmpty())
+        put(com.aichat.app.domain.role.RoleDraftKeys.REPLY_LENGTH, template.replyLength.orEmpty())
+        put(com.aichat.app.domain.role.RoleDraftKeys.BACKGROUND_STORY, template.backgroundStory.orEmpty())
+    }
+
     fun titleOf(id: String?): String? = find(id)?.title
 
     /** 模板中尚未实现的推荐能力标题，用于编辑页明确标注。 */

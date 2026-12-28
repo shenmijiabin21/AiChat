@@ -1,6 +1,8 @@
 package com.aichat.app.data.repository
 
 import com.aichat.app.data.local.FriendEntity
+import com.aichat.app.domain.role.RoleProfile
+import com.aichat.app.domain.role.RoleProfileCodec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -8,7 +10,7 @@ import kotlinx.serialization.json.Json
 /** 单个好友配置导出格式：只含角色设定与参数，不含 API Key、聊天记录与记忆。 */
 @Serializable
 data class FriendConfigExport(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = FriendConfigCodec.CURRENT_SCHEMA_VERSION,
     val name: String,
     val avatar: String = "🙂",
     val signature: String = "",
@@ -32,6 +34,8 @@ data class FriendConfigExport(
     val templateId: String? = null,
     /** 好友启用的能力 ID 集合（只含开关，不含心情/学习/待办等私密业务数据）；旧配置包为 null。 */
     val capabilities: List<String>? = null,
+    /** 角色扩展资料（v0.7.0 / schemaVersion 3）；旧配置包为 null。 */
+    val profile: RoleProfile? = null,
 ) {
     companion object {
         fun fromEntity(entity: FriendEntity): FriendConfigExport = FriendConfigExport(
@@ -55,6 +59,7 @@ data class FriendConfigExport(
             ttsRate = entity.ttsRate,
             autoRead = entity.autoRead,
             templateId = entity.templateId,
+            profile = RoleProfileCodec.decode(entity.profileJson)?.takeUnless { it.isBlank },
         )
     }
 }
@@ -74,5 +79,5 @@ object FriendConfigCodec {
         json.decodeFromString<FriendConfigExport>(raw)
     }.getOrNull()?.takeIf { it.schemaVersion <= CURRENT_SCHEMA_VERSION && it.name.isNotBlank() }
 
-    private const val CURRENT_SCHEMA_VERSION = 2
+    internal const val CURRENT_SCHEMA_VERSION = 3
 }

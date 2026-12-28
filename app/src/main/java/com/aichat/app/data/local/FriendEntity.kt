@@ -36,4 +36,6 @@ data class FriendEntity(
     val autoRead: Boolean = false,
     /** 创建该好友时使用的角色模板 id（如 companion/tutor/steward）；仅用于显示来源，不约束能力。 */
     val templateId: String? = null,
+    /** 角色扩展资料（RoleProfile JSON，v0.7.0）：为空时沿用旧人设字段。 */
+    val profileJson: String? = null,
 )

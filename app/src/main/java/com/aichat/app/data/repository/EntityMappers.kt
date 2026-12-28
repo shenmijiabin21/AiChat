@@ -30,4 +30,5 @@ internal fun FriendEntity.toDomain() = Friend(
     ttsRate = ttsRate,
     autoRead = autoRead,
     templateId = templateId,
+    profile = com.aichat.app.domain.role.RoleProfileCodec.decode(profileJson) ?: com.aichat.app.domain.role.RoleProfile(),
 )

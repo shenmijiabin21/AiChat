@@ -60,6 +60,8 @@ data class Friend(
     val autoRead: Boolean = false,
     /** 创建时所用的角色模板 id（如 companion/tutor/steward）；仅用于显示来源。 */
     val templateId: String? = null,
+    /** 角色扩展资料（v0.7.0 P5）：默认空白，全部可留空。 */
+    val profile: com.aichat.app.domain.role.RoleProfile = com.aichat.app.domain.role.RoleProfile(),
 )
 
 data class ChatThread(

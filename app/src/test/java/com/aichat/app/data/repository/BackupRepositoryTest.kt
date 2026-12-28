@@ -823,10 +823,10 @@ class BackupRepositoryTest {
     }
 
     @Test
-    fun `schema version 6 export is accepted and older backups remain compatible`() = runTest {
+    fun `schema version 7 export is accepted and older backups remain compatible`() = runTest {
         seed()
         val json = repository.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 6"))
+        assertTrue(json.contains("\"schemaVersion\": 7"))
         val old = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"旧友"}]}"""
         val target = newRepository()
         assertTrue(target.importJson(old) is BackupResult.Success)
@@ -902,5 +902,55 @@ class BackupRepositoryTest {
         assertTrue(targetMoods.items.containsKey("mo2"))
         assertTrue(targetTodos.items.isEmpty())
         assertTrue(stats.warnings.any { it.contains("角色记录") })
+    }
+
+    @Test
+    fun `role profile round trips through v7 backup and legacy backup stays compatible`() = runTest {
+        val profile = com.aichat.app.domain.role.RoleProfile(
+            occupation = "独立插画师",
+            worldRules = "画中的东西会在午夜短暂活过来",
+            personalityTags = listOf("慢热", "熟悉后爱吐槽"),
+            personalityTraits = mapOf("social" to -1, "humor" to 2),
+            initialRelationship = "在旅行中认识的朋友",
+            relationshipMode = com.aichat.app.domain.role.RoleProfile.RELATIONSHIP_DYNAMIC,
+            longTermDreams = "办一场个人画展",
+        )
+        val sealed = com.aichat.app.data.local.FriendEntity(
+            id = "f1", name = "林晚", avatar = "🙂", signature = "插画师", status = "online",
+            systemPrompt = "", greeting = "嗨", createdAt = 1, updatedAt = 1,
+            profileJson = com.aichat.app.domain.role.RoleProfileCodec.encode(profile),
+        )
+        val sourceFriends = FakeFriendDao().apply { items["f1"] = sealed }
+        val source = newRepository(friends = sourceFriends)
+        val json = source.exportJson()
+        assertTrue(json.contains("\"schemaVersion\": 7"))
+        assertTrue(json.contains("独立插画师"))
+
+        val targetFriends = FakeFriendDao()
+        val target = newRepository(friends = targetFriends)
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Success)
+        val restored = com.aichat.app.domain.role.RoleProfileCodec.decode(targetFriends.items.getValue("f1").profileJson)
+        assertEquals(profile, restored)
+
+        // 旧 v6 备份（好友没有 profile 字段）导入后 profileJson 为空，旧人设不受影响。
+        val legacy = """{"schemaVersion":6,"exportedAt":1,"friends":[{"id":"old","name":"旧好友","systemPrompt":"旧提示词"}]}"""
+        val legacyTarget = FakeFriendDao()
+        val legacyRepo = newRepository(friends = legacyTarget)
+        assertTrue(legacyRepo.importJson(legacy) is BackupResult.Success)
+        val legacyFriend = legacyTarget.items.getValue("old")
+        assertEquals(null, legacyFriend.profileJson)
+        assertEquals("旧提示词", legacyFriend.systemPrompt)
+    }
+
+    @Test
+    fun `oversized role profile is rejected by backup validation`() = runTest {
+        val huge = com.aichat.app.domain.role.RoleProfile(freeDescription = "长".repeat(45_000))
+        val json = """{"schemaVersion":7,"exportedAt":1,"friends":[{"id":"f1","name":"小艾","profile":{"freeDescription":"${"长".repeat(45_000)}"}}]}"""
+        val target = newRepository()
+        val result = target.importJson(json)
+        assertTrue(result is BackupResult.Failure)
+        assertTrue((result as BackupResult.Failure).message.contains("角色资料"))
+        assertTrue(com.aichat.app.domain.role.RoleProfileCodec.exceedsLimit(huge))
     }
 }

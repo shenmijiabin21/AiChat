@@ -622,6 +622,33 @@ class ChatRepository @Inject constructor(
         return collectCompletion(llmGateway.streamChat(runtime, request))
     }
 
+    /** 角色创建页 AI 辅助的一次性补全：沿用显式请求参数，不写任何消息/会话记录。 */
+    suspend fun completeRequest(runtime: ProviderRuntime, request: ChatRequest): Result<String> =
+        collectCompletion(llmGateway.streamChat(runtime, request))
+
+    /** 角色创建页试聊：仅转发模型流式输出，不创建消息、不写会话、不更新记忆或业务记录。 */
+    suspend fun streamTrial(
+        runtime: ProviderRuntime,
+        request: ChatRequest,
+        onDelta: (String) -> Unit,
+    ): Result<Unit> {
+        var failure: String? = null
+        runCatching {
+            llmGateway.streamChat(runtime, request).collect { event ->
+                when (event) {
+                    is StreamEvent.ContentDelta -> onDelta(event.text)
+                    is StreamEvent.Failed -> failure = event.message
+                    else -> Unit
+                }
+            }
+        }.onFailure { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            failure = e.message ?: "请求失败：${e.javaClass.simpleName}"
+        }
+        failure?.let { return Result.failure(IllegalStateException(it)) }
+        return Result.success(Unit)
+    }
+
     // ---- 供聊天 ViewModel 使用：解析渠道与运行时 ----
 
     suspend fun resolveRuntime(friend: Friend): RuntimeResolution {
