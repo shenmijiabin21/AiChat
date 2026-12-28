@@ -143,7 +143,7 @@ fun MessagesScreen(
         SearchField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "搜索聊天和 AI 伙伴",
+            placeholder = "搜索聊天和好友",
             modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
         )
 
@@ -178,7 +178,7 @@ fun MessagesScreen(
                     if (filteredPartners.isNotEmpty()) {
                         item(key = "partners_header") {
                             SectionHeader(
-                                title = "推荐 AI 伙伴",
+                                title = "推荐好友",
                                 action = "查看全部",
                                 onAction = onSeeAllPartners,
                                 modifier = Modifier.padding(start = 18.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),

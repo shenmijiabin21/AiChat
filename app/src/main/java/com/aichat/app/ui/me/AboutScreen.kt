@@ -56,7 +56,7 @@ fun AboutScreen(onBack: () -> Unit) {
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 Text(
-                    text = "和你的 AI 伙伴聊聊天",
+                    text = "和你的好友聊聊天",
                     style = MaterialTheme.typography.bodyMedium,
                     color = style.textSecondary,
                     modifier = Modifier.padding(top = 8.dp),
@@ -97,7 +97,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 Text("使用帮助", style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
                 Text(
                     "1. 在「我的 → 模型设置」添加模型渠道并填写 API Key。\n" +
-                        "2. 在「AI 伙伴」选择或创建好友，绑定渠道与模型。\n" +
+                        "2. 在「好友」页选择或创建好友，绑定渠道与模型。\n" +
                         "3. 回到「消息」点击好友开始聊天；在聊天页右上角可更换背景与外观。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = style.textSecondary,

@@ -87,7 +87,7 @@ fun ContactsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("AI 伙伴", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = style.textPrimary, letterSpacing = 1.sp)
+                Text("好友", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = style.textPrimary, letterSpacing = 1.sp)
                 Text(
                     "${friends.size} 位好友",
                     style = MaterialTheme.typography.labelMedium,
@@ -222,7 +222,7 @@ private fun FriendCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = friend.signature.ifBlank { RoleTemplateRegistry.titleOf(friend.templateId) ?: "AI 伙伴" },
+                text = friend.signature.ifBlank { RoleTemplateRegistry.titleOf(friend.templateId) ?: "好友" },
                 style = MaterialTheme.typography.labelMedium,
                 color = style.textSecondary,
                 maxLines = 1,

@@ -113,7 +113,7 @@ fun GroupEditScreen(
             }
             if (state.allFriends.isEmpty()) {
                 Text(
-                    "还没有 AI 好友，先去「通讯录」添加一位吧。",
+                    "还没有好友，先去「好友」添加一位吧。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 16.dp),

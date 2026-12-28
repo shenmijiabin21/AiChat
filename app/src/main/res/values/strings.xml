@@ -1,13 +1,13 @@
 <resources>
     <string name="app_name">AI 好友</string>
     <string name="tab_messages">消息</string>
-    <string name="tab_contacts">AI 伙伴</string>
-    <string name="tab_partners">AI 伙伴</string>
+    <string name="tab_contacts">好友</string>
+    <string name="tab_partners">好友</string>
     <string name="tab_me">我的</string>
     <string name="messages_placeholder_title">还没有聊天</string>
-    <string name="messages_placeholder_body">在「通讯录」添加 AI 好友后，就能在这里开始私聊。</string>
-    <string name="contacts_placeholder_title">还没有 AI 好友</string>
-    <string name="contacts_placeholder_body">点击右下角按钮添加 AI 好友。</string>
+    <string name="messages_placeholder_body">在「好友」添加好友后，就能在这里开始私聊。</string>
+    <string name="contacts_placeholder_title">还没有好友</string>
+    <string name="contacts_placeholder_body">点击右下角按钮添加好友。</string>
     <string name="friend_add">添加好友</string>
     <string name="friend_edit">编辑好友</string>
     <string name="friend_avatar">头像</string>

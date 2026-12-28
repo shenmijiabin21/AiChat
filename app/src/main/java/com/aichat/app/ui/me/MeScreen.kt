@@ -173,7 +173,7 @@ fun MeScreen(
                 first = true,
                 icon = Icons.Filled.AutoAwesome,
                 title = "我的 AI",
-                subtitle = "管理我的 AI 伙伴，创建专属角色",
+                subtitle = "管理我的好友，创建专属角色",
                 onClick = onOpenAi,
                 accentTint = style.accent2,
             )

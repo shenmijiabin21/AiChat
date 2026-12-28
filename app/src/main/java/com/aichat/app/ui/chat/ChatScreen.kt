@@ -973,24 +973,25 @@ private fun ChatTopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (state.isGroup) {
-                        "${state.groupMembers.size} 位成员"
-                    } else if (state.thread?.isTopic == true) {
-                        listOfNotNull(state.friend?.name, state.thread.archived.takeIf { it }?.let { "已归档" }, "话题")
-                            .joinToString(" · ")
-                    } else {
-                        listOfNotNull(
-                            RoleTemplateRegistry.titleOf(state.friend?.templateId),
-                            state.friend?.model?.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ").ifBlank { state.friend?.signature.orEmpty().ifBlank { "AI 伙伴" } }
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = glass.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val subtitle = when {
+                state.isGroup -> "${state.groupMembers.size} 位成员"
+                state.thread?.isTopic == true -> listOfNotNull(state.friend?.name, state.thread.archived.takeIf { it }?.let { "已归档" }, "话题")
+                    .joinToString(" · ")
+                else -> listOfNotNull(
+                    RoleTemplateRegistry.titleOf(state.friend?.templateId),
+                    state.friend?.model?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ").ifBlank { state.friend?.signature.orEmpty() }
+            }
+            if (subtitle.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = glass.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         if (state.isGroup) {
@@ -1301,14 +1302,6 @@ private fun MessageBubble(
                         )
                         if (message.content.isNotEmpty()) Spacer(Modifier.height(6.dp))
                     }
-                    if (!message.reasoningContent.isNullOrBlank()) {
-                        Text(
-                            text = message.reasoningContent,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isUser) Color.White.copy(alpha = 0.85f) else glass.textSecondary,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
-                    }
                     if (message.content.isNotEmpty()) {
                         if (isUser) {
                             Text(
@@ -1326,7 +1319,7 @@ private fun MessageBubble(
                     }
                     if (isStreaming && message.content.isEmpty()) {
                         Text(
-                            text = "正在输入…",
+                            text = "正在输入中…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (isUser) Color.White else glass.textSecondary,
                         )
