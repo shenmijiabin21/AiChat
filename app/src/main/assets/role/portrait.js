@@ -1,5 +1,6 @@
 import * as T from 'three';
 import {findItem, parseOutfit} from './wardrobe.js';
+import {CLOTH} from './cloth.js';
 
 // Only the bundled avatar has these named texture sets. Preserve the authored
 // eye highlights, lash line and mouth layers, including their original shading.
@@ -52,14 +53,32 @@ export function stylePortrait(root, companion) {
         const trim = {value: new T.Color(companion ? 0x51767b : 0x938280)};
         const strength = {value: .37};
         m.userData.knit = {trim, strength};
+        // 袖口抓取：位移在蒙皮之后按锚点半径衰减，零位移时画面与未抓取一致。
+        const grab = {
+          anchor: {value: new T.Vector3()},
+          offset: {value: new T.Vector3()},
+          radius: {value: CLOTH.RADIUS},
+        };
+        m.userData.grab = grab;
         // The coordinates here are bind-pose metres of the bundled shirt.
         // The trim therefore stays attached as the shoulders and sleeves move.
-        m.customProgramCacheKey = () => 'knit-v2';
+        m.customProgramCacheKey = () => 'knit-v3';
         m.onBeforeCompile = shader => {
           shader.uniforms.uTrim = trim;
           shader.uniforms.uTrimStrength = strength;
-          shader.vertexShader = 'varying vec3 shirt;\n' + shader.vertexShader.replace(
-            '#include <begin_vertex>', '#include <begin_vertex>\nshirt = position;');
+          shader.uniforms.uGrabAnchor = grab.anchor;
+          shader.uniforms.uGrabOffset = grab.offset;
+          shader.uniforms.uGrabRadius = grab.radius;
+          shader.vertexShader =
+            'uniform vec3 uGrabAnchor;\nuniform vec3 uGrabOffset;\nuniform float uGrabRadius;\nvarying vec3 shirt;\n' +
+            shader.vertexShader.replace(
+              '#include <begin_vertex>', '#include <begin_vertex>\nshirt = position;'
+            ).replace(
+              '#include <skinning_vertex>', `#include <skinning_vertex>
+              float grabDistance = distance(transformed, uGrabAnchor);
+              float grabWeight = smoothstep(uGrabRadius, 0.0, grabDistance);
+              transformed += uGrabOffset * (grabWeight * grabWeight);
+            `);
           shader.fragmentShader = 'uniform vec3 uTrim;\nuniform float uTrimStrength;\nvarying vec3 shirt;\n' + shader.fragmentShader.replace(
             '#include <color_fragment>', `#include <color_fragment>
             float hem = min(shirt.y-.83, .32-abs(shirt.x));

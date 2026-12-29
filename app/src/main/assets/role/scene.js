@@ -8,6 +8,7 @@ import {
   humanoidRole, materialKind, regionFor,
 } from './gesture.js';
 import {defaultOutfitKey, isCanonicalOutfit} from './wardrobe.js';
+import {clampStretch, stepSpring} from './cloth.js';
 
 const canvas = document.querySelector('canvas');
 const notice = document.querySelector('#notice');
@@ -196,6 +197,55 @@ function regionOf(hit, ndcX) {
   return regionFor(kind, dominantRole(mesh, face), fallbackSide);
 }
 
+// ---- 抓取锚点：用命中三角形的蒙皮后世界坐标求重心权重，再按权重插值局部锚点 ----
+
+const baryA = new T.Vector3(), baryB = new T.Vector3(), baryC = new T.Vector3();
+const vertexA = new T.Vector3(), vertexB = new T.Vector3(), vertexC = new T.Vector3();
+
+function barycentric(point, a, b, c) {
+  baryA.subVectors(b, a);
+  baryB.subVectors(c, a);
+  baryC.subVectors(point, a);
+  const d00 = baryA.dot(baryA), d01 = baryA.dot(baryB), d11 = baryB.dot(baryB);
+  const d20 = baryC.dot(baryA), d21 = baryC.dot(baryB);
+  const denom = d00 * d11 - d01 * d01;
+  if (Math.abs(denom) < 1e-12) return [1 / 3, 1 / 3, 1 / 3];
+  const v = (d11 * d20 - d01 * d21) / denom;
+  const w = (d00 * d21 - d01 * d20) / denom;
+  let u = 1 - v - w;
+  let weights = [Math.max(0, u), Math.max(0, v), Math.max(0, w)];
+  const sum = weights[0] + weights[1] + weights[2];
+  if (sum <= 0) return [1 / 3, 1 / 3, 1 / 3];
+  return weights.map(weight => weight / sum);
+}
+
+/** 为上衣网格的命中三角形建立抓取句柄；非上衣或缺少衣柜材质时返回 null。 */
+function grabHandle(mesh, hit) {
+  if (!mesh || !hit || hit.object !== mesh || !hit.face) return null;
+  const uniforms = mesh.material?.userData?.grab;
+  if (!uniforms) return null;
+  const indices = [hit.face.a, hit.face.b, hit.face.c];
+  // SkinnedMesh.getVertexPosition 已包含骨骼变形（蒙皮后的局部坐标）。
+  mesh.getVertexPosition(indices[0], vertexA); mesh.localToWorld(vertexA);
+  mesh.getVertexPosition(indices[1], vertexB); mesh.localToWorld(vertexB);
+  mesh.getVertexPosition(indices[2], vertexC); mesh.localToWorld(vertexC);
+  const weights = barycentric(hit.point, vertexA, vertexB, vertexC);
+  const anchor = new T.Vector3();
+  const temp = new T.Vector3();
+  return {
+    mesh,
+    uniforms,
+    anchorLocal() {
+      anchor.set(0, 0, 0);
+      for (let k = 0; k < 3; k++) {
+        mesh.getVertexPosition(indices[k], temp);
+        anchor.addScaledVector(temp, weights[k]);
+      }
+      return anchor;
+    },
+  };
+}
+
 function pickAt(clientX, clientY) {
   if (!sized) return {actor:null, region:'background', side:'center'};
   pointer.set(clientX/viewWidth*2-1, 1-clientY/viewHeight*2);
@@ -211,11 +261,116 @@ function pickAt(clientX, clientY) {
     node = node.parent;
   }
   if (!actor) return {actor:null, region:'background', side:'center'};
-  return {actor, ...regionOf(hit, pointer.x)};
+  // 保留原始命中信息，长按袖口时用它换算抓取锚点与三角形权重。
+  return {actor, ...regionOf(hit, pointer.x), hit};
 }
 
 function sameTarget(a, b) {
   return !!a && !!b && a.actor === b.actor && a.region === b.region;
+}
+
+// ---- 袖口抓取回弹：位移注入上衣材质顶点着色器，松手后按阻尼弹簧回落 ----
+
+const grabPlane = new T.Plane();
+const grabDelta = new T.Vector3();
+const grabTarget = new T.Vector3();
+const grabDirection = new T.Vector3();
+const grabInverse = new T.Matrix3();
+let grab = null;
+let cloth = null;
+
+function grabbable(hit) {
+  return hit?.region === 'sleeve' && typeof hit.actor?.grab === 'function';
+}
+
+function beginGrab(state) {
+  const hit = state.hit;
+  if (!grabbable(hit)) return false;
+  const handle = hit.actor.grab(hit.hit);
+  if (!handle) return false;
+  dropCloth();
+  handle.uniforms.offset.value.set(0, 0, 0);
+  // 抓取平面经过初始锚点并正对镜头；拖动求交后换算到蒙皮后的网格局部空间。
+  const origin = handle.anchorLocal().clone();
+  handle.mesh.localToWorld(origin);
+  camera.getWorldDirection(grabDirection);
+  grabPlane.setFromNormalAndCoplanarPoint(grabDirection, origin);
+  cloth = {
+    actor: hit.actor,
+    mesh: handle.mesh,
+    uniforms: handle.uniforms,
+    anchorLocal: handle.anchorLocal,
+    offset: handle.uniforms.offset.value,
+    velocity: new T.Vector3(),
+    springing: false,
+  };
+  grab = {
+    pointerId: state.id,
+    actor: hit.actor,
+    side: hit.side,
+    startedAt: state.startMs,
+    origin,
+  };
+  state.mode = 'grab';
+  clearTimeout(holdTimer);
+  holdTimer = 0;
+  hit.actor.react('hold', hit.side, Infinity);
+  showTouchDot(state.lastX, state.lastY, 'sleeve', true);
+  return true;
+}
+
+function updateGrab(e) {
+  if (!grab || !cloth) return;
+  pointer.set(e.clientX/viewWidth*2-1, 1-e.clientY/viewHeight*2);
+  ray.setFromCamera(pointer, camera);
+  if (!ray.ray.intersectPlane(grabPlane, grabTarget)) return;
+  grabDelta.subVectors(grabTarget, grab.origin);
+  // 蒙皮后的位移在网格局部空间注入，世界位移只经过世界矩阵的线性部分。
+  grabInverse.setFromMatrix4(cloth.mesh.matrixWorld).invert();
+  grabDelta.applyMatrix3(grabInverse);
+  const limited = clampStretch(grabDelta);
+  cloth.offset.set(limited.x, limited.y, limited.z);
+  cloth.velocity.set(0, 0, 0);
+  showTouchDot(e.clientX, e.clientY, 'sleeve', true);
+}
+
+function releaseGrab(cancelled) {
+  if (!grab) return;
+  const ended = grab;
+  grab = null;
+  ended.actor.settle();
+  if (cloth) {
+    cloth.springing = true;
+    cloth.velocity.set(0, 0, 0);
+  }
+  if (!cancelled) {
+    // 沿用长按事件，region=sleeve；取消不补发互动事件。
+    emitInteraction(ended.actor, 'hold', 'sleeve', ended.side, performance.now() - ended.startedAt, .4);
+  }
+  hideTouchDotSoon();
+}
+
+/** 立即清掉约束与位移（换人、退后台、WebGL 丢失或切屏时使用，不留回弹）。 */
+function dropCloth() {
+  grab = null;
+  if (!cloth) return;
+  cloth.uniforms.offset.value.set(0, 0, 0);
+  cloth.velocity.set(0, 0, 0);
+  cloth.springing = false;
+  cloth = null;
+}
+
+function updateCloth(dt) {
+  if (!cloth) return;
+  // 每帧按当前骨骼姿势重建锚点：角色呼吸、转头、挥手时袖子跟着走，不会被误判成额外拉伸。
+  cloth.actor.root.updateMatrixWorld(true);
+  cloth.uniforms.anchor.value.copy(cloth.anchorLocal());
+  if (!cloth.springing) return;
+  if (stepSpring(cloth.offset, cloth.velocity, dt)) {
+    cloth.offset.set(0, 0, 0);
+    cloth.velocity.set(0, 0, 0);
+    cloth = null;
+  }
 }
 
 // ---- 每根手指独立的手势状态；同一时刻只允许一个抓取/抚摸点 ----
@@ -322,6 +477,7 @@ function endPinch() {
 function cancelSingleGesture() {
   clearTimeout(holdTimer);
   holdTimer = 0;
+  releaseGrab(true);
   for (const state of activePointers.values()) {
     if (state.mode === 'stroke' || state.mode === 'hold') state.hit?.actor?.settle(.15);
     state.mode = 'cancelled';
@@ -332,6 +488,7 @@ function cancelSingleGesture() {
 function cancelAllGestures() {
   clearTimeout(holdTimer);
   holdTimer = 0;
+  releaseGrab(true);
   for (const state of activePointers.values()) {
     if (state.mode === 'stroke' || state.mode === 'hold') state.hit?.actor?.settle(.12);
   }
@@ -352,6 +509,8 @@ function beginStroke(state, e) {
 }
 
 function beginHold(state) {
+  // 袖口命中且可抓取时进入局部拉伸；其余部位保持原来的长按回应。
+  if (beginGrab(state)) return;
   state.mode = 'hold';
   clearTimeout(holdTimer);
   holdTimer = 0;
@@ -386,6 +545,7 @@ function endPointer(e, cancelled) {
   clearTimeout(holdTimer);
   holdTimer = 0;
   if (cancelled) {
+    if (state.mode === 'grab') releaseGrab(true);
     if (state.mode === 'stroke' || state.mode === 'hold') state.hit?.actor?.settle(.12);
     hideTouchDot();
     return;
@@ -426,6 +586,8 @@ function endPointer(e, cancelled) {
       emitInteraction(state.hit.actor, 'hold', state.hit.region, state.hit.side, elapsed, .4);
       state.hit.actor.settle();
     }
+  } else if (state.mode === 'grab') {
+    releaseGrab(false);
   }
   hideTouchDotSoon();
 }
@@ -502,6 +664,8 @@ canvas.onpointermove = e => {
     // 持续抚摸时维持本地动作，抬手后自然回落。
     state.hit.actor.extend(.7);
     showTouchDot(e.clientX, e.clientY, state.hit.region);
+  } else if (state.mode === 'grab') {
+    updateGrab(e);
   }
 };
 
@@ -545,9 +709,15 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
     if (!vrm?.humanoid) throw Error('format');
     // 内置人物的上衣、下装和鞋可按材质单独换装；伙伴与导入模型保留原装。
     let wardrobe = false;
+    let topMesh = null;
     if (builtin) {
       stylePortrait(vrm.scene,companion);
-      if (!companion) wardrobe = applyBuiltinOutfit(vrm.scene, currentOutfit) > 0;
+      if (!companion) {
+        wardrobe = applyBuiltinOutfit(vrm.scene, currentOutfit) > 0;
+        vrm.scene.traverse(node => {
+          if (!topMesh && node.isMesh && node.material?.name?.startsWith('Tops_')) topMesh = node;
+        });
+      }
     }
     VRMUtils.rotateVRM0(vrm);
     buildSemantics(vrm);
@@ -594,6 +764,9 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
       wardrobe,
       applyOutfit(key) {
         return wardrobe ? applyBuiltinOutfit(root, key) > 0 : false;
+      },
+      grab(hit) {
+        return topMesh ? grabHandle(topMesh, hit) : null;
       },
       react(kind, side = 'default', duration = 1.4) {
         const start = clock();
@@ -722,6 +895,7 @@ function replace(actor) {
     return resume();
   }
   cancelAllGestures();
+  dropCloth();
   lead?.root.removeFromParent();
   if (lead && lead !== portrait) VRMUtils.deepDispose(lead.root);
   lead = actor;
@@ -807,6 +981,7 @@ function draw(now) {
   }
   update(lead, 0);
   if (guest?.root.visible) update(guest, 1.7);
+  updateCloth(dt);
   if (renderer.getContext().isContextLost()) throw Error('WebGL 上下文丢失');
   renderer.render(scene, camera);
   count++;
@@ -852,7 +1027,10 @@ function resume() {
 }
 window.stageActive = value => {
   active = value;
-  if (!active) cancelAllGestures();
+  if (!active) {
+    cancelAllGestures();
+    dropCloth();
+  }
   resume();
 };
 window.stageSize = (width, height) => {
@@ -865,12 +1043,16 @@ window.addEventListener('resize', () => {
   if (!nativeWidth || Math.round(nativeWidth / devicePixelRatio) !== viewWidth) resume();
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) cancelAllGestures();
+  if (document.hidden) {
+    cancelAllGestures();
+    dropCloth();
+  }
   resume();
 });
 canvas.addEventListener('webglcontextlost', e => {
   e.preventDefault();
   cancelAllGestures();
+  dropCloth();
   stop();
   failure.textContent = 'WebGL 已暂停，等待恢复';
 });
