@@ -111,3 +111,15 @@ configurations.configureEach {
 - 本机默认 `java` 是 JDK 8，直接跑 Gradle 会失败；务必先设置 `JAVA_HOME` 到 JDK 17。
 - 没有 Android 设备/模拟器时只能做 `assembleDebug` 和单元测试，界面行为（导航、滚动、输入）没有实机验证。
 - 首次构建需要下载大量依赖，会耗时 2–4 分钟；后续增量构建约 1 分钟。
+
+---
+
+## 8. 3D 角色的纯逻辑测试
+
+`app/src/main/assets/role/gesture.js` 不依赖 DOM、three 或 Android，可用 Node 直接验证手势阈值、轻点判定、抚摸强度和双指缩放范围：
+
+```powershell
+node --test app/src/test/js/gesture.test.mjs
+```
+
+新增 `app/src/main/assets/role/` 下的脚本时，必须同时登记到 [RoleStage.kt](app/src/main/java/com/aichat/app/ui/chat/RoleStage.kt) 的 `assets` 白名单，否则 WebView 会收到 404。检查脚本语法可把文件复制为 `.mjs` 后执行 `node --check`；WebView 侧仍需真机确认 WebGL 2、指针事件和手势阈值。

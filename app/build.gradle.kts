@@ -18,8 +18,8 @@ android {
         applicationId = "com.aichat.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "0.9.1"
     }
 
     buildTypes {
@@ -96,4 +96,3 @@ configurations.configureEach {
         force("org.jetbrains.kotlin:kotlin-stdlib-jdk8:${libs.versions.kotlin.get()}")
     }
 }
-

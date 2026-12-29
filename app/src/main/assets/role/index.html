@@ -16,11 +16,15 @@ button { pointer-events:auto; font-weight:600; min-height:38px }
 #notice,#failure { position:absolute; top:22%; left:50%; transform:translateX(-50%); width:max-content; max-width:85%; text-align:center; pointer-events:none; overflow-wrap:anywhere }
 #failure { background:#fff; padding:6px; border-radius:10px }
 #notice:empty,#failure:empty { display:none }
+#touch { position:absolute; width:32px; height:32px; margin:-16px 0 0 -16px; border-radius:50%; border:2px solid #ffff; background:#ffffff29; opacity:0; transform:scale(.8); transition:opacity .16s ease, transform .16s ease; pointer-events:none }
+#touch.on { opacity:1; transform:scale(1) }
+#touch.strong { width:44px; height:44px; margin:-22px 0 0 -22px; border-width:3px; border-color:#c98bd8 }
 </style>
 <script type="importmap" nonce="localrole">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
 </head>
 <body>
 <canvas></canvas>
+<div id="touch" aria-hidden="true"></div>
 <div id="tools"><output>单人 · FPS —</output><button id="partner" hidden>加入伙伴</button></div>
 <div id="notice">正在准备 3D 房间…</div>
 <div id="failure" role="alert"></div>

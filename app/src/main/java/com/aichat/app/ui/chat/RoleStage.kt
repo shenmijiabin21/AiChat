@@ -37,7 +37,7 @@ internal enum class StageMode { Off, Half, Full }
 private const val BASE = "https://appassets.androidplatform.net/role/"
 private const val MAX_BYTES = 32 * 1024 * 1024
 private val assets = setOf(
-    "index.html", "scene.js", "studio.js", "portrait.js", "vendor/three.core.min.js",
+    "index.html", "scene.js", "gesture.js", "studio.js", "portrait.js", "vendor/three.core.min.js",
     "vendor/three.module.min.js", "vendor/three-vrm.module.min.js",
     "vendor/loaders/GLTFLoader.js", "vendor/utils/BufferGeometryUtils.js",
 )

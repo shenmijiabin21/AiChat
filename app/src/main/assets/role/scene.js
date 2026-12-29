@@ -2,14 +2,18 @@ import * as T from 'three';
 import {GLTFLoader} from './vendor/loaders/GLTFLoader.js';
 import {VRMLoaderPlugin, VRMUtils} from './vendor/three-vrm.module.min.js';
 import {makeRoom} from './studio.js';
-
 import {preparePortrait, stylePortrait, contactShadow} from './portrait.js';
+import {
+  GESTURE, decideGesture, acceptsTap, strokeIntensity, pinchDistance, pinchZoom,
+  humanoidRole, materialKind, regionFor,
+} from './gesture.js';
 
 const canvas = document.querySelector('canvas');
 const notice = document.querySelector('#notice');
 const button = document.querySelector('#partner');
 const meter = document.querySelector('output');
 const failure = document.querySelector('#failure');
+const touchDot = document.querySelector('#touch');
 const ratio = Math.min(1.5, devicePixelRatio);
 const renderer = new T.WebGLRenderer({canvas, antialias:true, alpha:false});
 renderer.setPixelRatio(ratio);
@@ -35,6 +39,23 @@ function hint(text, duration = 3200) {
 let sized = false;
 let nativeWidth = 0, nativeHeight = 0;
 let viewWidth = 0, viewHeight = 0;
+// 空白拖动旋转视角，双指缩放；双击空白恢复默认视角。
+let centerY = 1, yaw = 0, tilt = 0, zoom = 1;
+const CAMERA_RADIUS = Math.hypot(6, .38);
+const BASE_ELEVATION = Math.atan2(.38, 6);
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+function applyCamera() {
+  const elevation = BASE_ELEVATION + tilt;
+  camera.position.set(
+    Math.sin(yaw) * CAMERA_RADIUS * Math.cos(elevation),
+    centerY + CAMERA_RADIUS * Math.sin(elevation),
+    Math.cos(yaw) * CAMERA_RADIUS * Math.cos(elevation),
+  );
+  camera.zoom = zoom;
+  camera.lookAt(0, centerY, 0);
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+}
 function layout() {
   // Never take the size from a percentage-height canvas. WebView can report
   // a zero layout height while a full-sized drawing buffer is still rendering.
@@ -60,10 +81,8 @@ function layout() {
   camera.bottom = -camera.top;
   camera.right = camera.top*w/h;
   camera.left = -camera.right;
-  const center = closeUp ? 1.55 : 1;
-  camera.position.set(0, center + .38, 6);
-  camera.lookAt(0, center, 0);
-  camera.updateProjectionMatrix();
+  centerY = closeUp ? 1.55 : 1;
+  applyCamera();
   renderer.setSize(w, h, false);
   return true;
 }
@@ -93,30 +112,401 @@ function follow(e) {
   pointer.set(e.clientX/viewWidth*2-1, 1-e.clientY/viewHeight*2);
   lastTouch = time;
 }
-let down;
-canvas.onpointerdown = e => {
-  follow(e);
-  if (e.isPrimary) down = [e.clientX, e.clientY];
-};
-canvas.onpointermove = follow;
-canvas.onpointercancel = () => { down = null; };
-canvas.onpointerup = e => {
-  if (!e.isPrimary || !down || !lead || !sized) return;
-  const distance = Math.hypot(e.clientX-down[0], e.clientY-down[1]);
-  down = null;
-  if (distance > 14) return;
-  follow(e);
-  ray.setFromCamera(pointer, camera);
-  const actors = guest?.root.visible ? [lead, guest] : [lead];
-  const hit = ray.intersectObjects(actors.map(a => a.root), true)[0];
-  for (let node = hit?.object; node; node = node.parent) {
-    const actor = actors.find(a => a.root === node);
-    if (actor) {
-      actor.waveAt = time;
-      break;
+
+function activeActors() {
+  return (guest?.root.visible ? [lead, guest] : [lead]).filter(Boolean);
+}
+
+// ---- 部位识别：尽量从蒙皮权重判断命中的骨骼区域，材质名辅助区分头发、脸和衣物 ----
+
+const HUMANOID_BONES = [
+  'hips','spine','chest','upperChest','neck','head','leftEye','rightEye','jaw',
+  'leftShoulder','leftUpperArm','leftLowerArm','leftHand',
+  'rightShoulder','rightUpperArm','rightLowerArm','rightHand',
+  'leftThumbMetacarpal','leftThumbProximal','leftThumbDistal',
+  'leftIndexProximal','leftIndexIntermediate','leftIndexDistal',
+  'leftMiddleProximal','leftMiddleIntermediate','leftMiddleDistal',
+  'leftRingProximal','leftRingIntermediate','leftRingDistal',
+  'leftLittleProximal','leftLittleIntermediate','leftLittleDistal',
+  'rightThumbMetacarpal','rightThumbProximal','rightThumbDistal',
+  'rightIndexProximal','rightIndexIntermediate','rightIndexDistal',
+  'rightMiddleProximal','rightMiddleIntermediate','rightMiddleDistal',
+  'rightRingProximal','rightRingIntermediate','rightRingDistal',
+  'rightLittleProximal','rightLittleIntermediate','rightLittleDistal',
+  'leftUpperLeg','leftLowerLeg','leftFoot','leftToes',
+  'rightUpperLeg','rightLowerLeg','rightFoot','rightToes',
+];
+
+function buildSemantics(vrm) {
+  const byBone = new Map();
+  for (const name of HUMANOID_BONES) {
+    const bone = vrm.humanoid.getRawBoneNode(name);
+    if (bone) byBone.set(bone, humanoidRole(name));
+  }
+  // 加载时建立命中表：材质分类固定，骨骼部位按蒙皮权重查询。
+  vrm.scene.traverse(node => {
+    if (!node.isMesh) return;
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    node.userData.roleMaterials = materials.map(m => materialKind(m?.name, node.name));
+    if (node.isSkinnedMesh && node.skeleton?.bones) {
+      node.userData.roleBones = node.skeleton.bones.map(bone => byBone.get(bone) || null);
+    }
+  });
+}
+
+function dominantRole(mesh, face) {
+  const geometry = mesh.geometry;
+  const skinIndex = geometry?.attributes?.skinIndex;
+  const skinWeight = geometry?.attributes?.skinWeight;
+  const roles = mesh.userData.roleBones;
+  if (!skinIndex || !skinWeight || !roles) return null;
+  if (typeof skinIndex.getComponent !== 'function' || typeof skinWeight.getComponent !== 'function') return null;
+  const totals = new Map();
+  for (const vertex of [face.a, face.b, face.c]) {
+    const count = Math.min(4, skinIndex.itemSize, skinWeight.itemSize);
+    for (let k = 0; k < count; k++) {
+      const weight = Math.max(0, skinWeight.getComponent(vertex, k));
+      if (weight <= 0) continue;
+      const boneIndex = Math.round(skinIndex.getComponent(vertex, k));
+      const role = roles[boneIndex];
+      if (!role) continue;
+      const key = role.part + ':' + role.side;
+      const entry = totals.get(key) || {role, weight: 0};
+      entry.weight += weight;
+      totals.set(key, entry);
     }
   }
+  let best = null;
+  for (const entry of totals.values()) if (!best || entry.weight > best.weight) best = entry;
+  return best?.role || null;
+}
+
+function regionOf(hit, ndcX) {
+  const mesh = hit.object;
+  const face = hit.face;
+  if (!mesh || !face) return {region:'body', side:'center'};
+  const fallbackSide = ndcX < 0 ? 'left' : 'right';
+  const index = face.materialIndex ?? 0;
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  const kind = mesh.userData.roleMaterials?.[index] ?? materialKind(materials[index]?.name, mesh.name);
+  if (kind === 'hair' || kind === 'face') return regionFor(kind, null, fallbackSide);
+  return regionFor(kind, dominantRole(mesh, face), fallbackSide);
+}
+
+function pickAt(clientX, clientY) {
+  if (!sized) return {actor:null, region:'background', side:'center'};
+  pointer.set(clientX/viewWidth*2-1, 1-clientY/viewHeight*2);
+  ray.setFromCamera(pointer, camera);
+  const actors = activeActors();
+  const hit = ray.intersectObjects(actors.map(actor => actor.root), true)[0];
+  if (!hit) return {actor:null, region:'background', side:'center'};
+  let node = hit.object;
+  let actor = null;
+  while (node) {
+    actor = actors.find(candidate => candidate.root === node);
+    if (actor) break;
+    node = node.parent;
+  }
+  if (!actor) return {actor:null, region:'background', side:'center'};
+  return {actor, ...regionOf(hit, pointer.x)};
+}
+
+function sameTarget(a, b) {
+  return !!a && !!b && a.actor === b.actor && a.region === b.region;
+}
+
+// ---- 每根手指独立的手势状态；同一时刻只允许一个抓取/抚摸点 ----
+
+const activePointers = new Map();
+let pinch = null;
+let holdTimer = 0, dotTimer = 0, lastBackgroundTap = 0, eventSeq = 0;
+const stageSession = 'session-' + Math.random().toString(36).slice(2, 8);
+
+function reactionFor(gesture, region, side) {
+  if (gesture === 'hold') return {kind:'hold', side, duration:Infinity};
+  if (gesture === 'stroke') {
+    if (region === 'hair') return {kind:'stroke-hair', side, duration:1.8};
+    if (region === 'face' || region === 'head') return {kind:'stroke-face', side, duration:1.7};
+    if (region === 'hand' || region === 'sleeve' || region === 'arm') return {kind:'stroke-arm', side, duration:1.7};
+    return {kind:'stroke-body', side, duration:1.7};
+  }
+  if (region === 'hair') return {kind:'tap-hair', side, duration:1.35};
+  if (region === 'face' || region === 'head') return {kind:'tap-face', side, duration:1.25};
+  if (region === 'hand') return {kind:'wave', side, duration:1.45};
+  if (region === 'sleeve' || region === 'arm') return {kind:'tap-sleeve', side, duration:1.3};
+  // 身体、腿等缺少专属动作时保留原来的挥手回退。
+  return {kind:'wave', side:'default', duration:1.45};
+}
+
+function reactTo(actor, gesture, region, side) {
+  const reaction = reactionFor(gesture, region, side);
+  actor.react(reaction.kind, reaction.side, reaction.duration);
+}
+
+function emitInteraction(actor, gesture, region, side, durationMs, intensity) {
+  // 原生端尚未接入；先把事件排队，后续通过受限 WebMessage 通道发送并校验来源。
+  const event = {
+    type: 'interactionEnded',
+    eventId: 'evt-' + (++eventSeq),
+    stageSession,
+    actorId: actor.id,
+    gesture,
+    region,
+    side,
+    durationMs: Math.round(durationMs),
+    intensity: Math.round(intensity * 100) / 100,
+  };
+  const queue = window.__roleInteractionQueue || (window.__roleInteractionQueue = []);
+  queue.push(event);
+  if (queue.length > 32) queue.shift();
+}
+
+function showTouchDot(x, y, region, strong = false) {
+  if (!touchDot) return;
+  touchDot.style.left = x + 'px';
+  touchDot.style.top = y + 'px';
+  touchDot.dataset.region = region;
+  touchDot.classList.toggle('strong', strong);
+  touchDot.classList.add('on');
+  clearTimeout(dotTimer);
+  dotTimer = setTimeout(() => touchDot.classList.remove('on'), strong ? 320 : 260);
+}
+function hideTouchDot() {
+  if (!touchDot) return;
+  clearTimeout(dotTimer);
+  touchDot.classList.remove('on');
+  touchDot.classList.remove('strong');
+}
+function hideTouchDotSoon() {
+  if (!touchDot) return;
+  clearTimeout(dotTimer);
+  dotTimer = setTimeout(() => hideTouchDot(), 260);
+}
+
+function startPinch() {
+  const points = [...activePointers.values()];
+  if (points.length < 2) return;
+  for (const state of points) {
+    state.mode = 'pinch';
+    state.hit = null;
+  }
+  const [a, b] = points;
+  pinch = {
+    ids: [a.id, b.id],
+    startDistance: Math.max(1, pinchDistance({x:a.lastX, y:a.lastY}, {x:b.lastX, y:b.lastY})),
+    startZoom: zoom,
+  };
+}
+function updatePinch() {
+  if (!pinch) return;
+  const a = activePointers.get(pinch.ids[0]);
+  const b = activePointers.get(pinch.ids[1]);
+  if (!a || !b) {
+    endPinch();
+    return;
+  }
+  const distance = pinchDistance({x:a.lastX, y:a.lastY}, {x:b.lastX, y:b.lastY});
+  zoom = pinchZoom(pinch.startZoom, pinch.startDistance, distance);
+  applyCamera();
+}
+function endPinch() {
+  pinch = null;
+  for (const state of activePointers.values()) {
+    if (state.mode === 'pinch') state.mode = 'cancelled';
+  }
+}
+
+function cancelSingleGesture() {
+  clearTimeout(holdTimer);
+  holdTimer = 0;
+  for (const state of activePointers.values()) {
+    if (state.mode === 'stroke' || state.mode === 'hold') state.hit?.actor?.settle(.15);
+    state.mode = 'cancelled';
+  }
+  hideTouchDot();
+}
+
+function cancelAllGestures() {
+  clearTimeout(holdTimer);
+  holdTimer = 0;
+  for (const state of activePointers.values()) {
+    if (state.mode === 'stroke' || state.mode === 'hold') state.hit?.actor?.settle(.12);
+  }
+  for (const id of activePointers.keys()) {
+    try { canvas.releasePointerCapture(id); } catch {}
+  }
+  activePointers.clear();
+  pinch = null;
+  hideTouchDot();
+}
+
+function beginStroke(state, e) {
+  state.mode = 'stroke';
+  clearTimeout(holdTimer);
+  holdTimer = 0;
+  reactTo(state.hit.actor, 'stroke', state.hit.region, state.hit.side);
+  showTouchDot(e.clientX, e.clientY, state.hit.region);
+}
+
+function beginHold(state) {
+  state.mode = 'hold';
+  clearTimeout(holdTimer);
+  holdTimer = 0;
+  reactTo(state.hit.actor, 'hold', state.hit.region, state.hit.side);
+  showTouchDot(state.lastX, state.lastY, state.hit.region, true);
+}
+
+function scheduleHold(pointerId) {
+  clearTimeout(holdTimer);
+  holdTimer = setTimeout(() => {
+    holdTimer = 0;
+    if (activePointers.size !== 1) return;
+    const state = activePointers.get(pointerId);
+    if (!state || state.mode !== 'pending' || !state.hit?.actor) return;
+    const decision = decideGesture({
+      hasActor: true, path: state.path, elapsedMs: performance.now() - state.startMs, sameTarget: true,
+    });
+    if (decision === 'hold') beginHold(state);
+  }, GESTURE.HOLD_MS + 12);
+}
+
+function endPointer(e, cancelled) {
+  const state = activePointers.get(e.pointerId);
+  if (!state) return;
+  activePointers.delete(e.pointerId);
+  const now = performance.now();
+  if (pinch) {
+    if (pinch.ids.includes(state.id)) endPinch();
+    hideTouchDot();
+    return;
+  }
+  clearTimeout(holdTimer);
+  holdTimer = 0;
+  if (cancelled) {
+    if (state.mode === 'stroke' || state.mode === 'hold') state.hit?.actor?.settle(.12);
+    hideTouchDot();
+    return;
+  }
+  if (state.mode === 'pending') {
+    if (state.hit?.actor) {
+      const up = pickAt(e.clientX, e.clientY);
+      const elapsed = now - state.startMs;
+      if (acceptsTap({path: state.path, elapsedMs: elapsed, sameTarget: sameTarget(state.hit, up)})) {
+        reactTo(state.hit.actor, 'tap', state.hit.region, state.hit.side);
+        showTouchDot(e.clientX, e.clientY, state.hit.region);
+        emitInteraction(state.hit.actor, 'tap', state.hit.region, state.hit.side, elapsed, .2);
+      }
+    } else if (state.path <= GESTURE.BACKGROUND_SLOP && now - state.startMs <= GESTURE.TAP_MAX_MS) {
+      if (now - lastBackgroundTap < 320) {
+        yaw = 0;
+        tilt = 0;
+        zoom = 1;
+        applyCamera();
+        lastBackgroundTap = 0;
+        hint('视角已复位', 1200);
+      } else {
+        lastBackgroundTap = now;
+      }
+    }
+  } else if (state.mode === 'stroke') {
+    const elapsed = now - state.startMs;
+    if (state.hit?.actor) {
+      emitInteraction(
+        state.hit.actor, 'stroke', state.hit.region, state.hit.side, elapsed,
+        strokeIntensity({path: state.path, durationMs: elapsed}),
+      );
+      state.hit.actor.settle();
+    }
+  } else if (state.mode === 'hold') {
+    const elapsed = now - state.startMs;
+    if (state.hit?.actor) {
+      emitInteraction(state.hit.actor, 'hold', state.hit.region, state.hit.side, elapsed, .4);
+      state.hit.actor.settle();
+    }
+  }
+  hideTouchDotSoon();
+}
+
+canvas.onpointerdown = e => {
+  if (!sized) return;
+  follow(e);
+  const now = performance.now();
+  const state = {
+    id: e.pointerId, downX: e.clientX, downY: e.clientY,
+    lastX: e.clientX, lastY: e.clientY,
+    startMs: now, path: 0, hit: null, mode: 'pending',
+  };
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+  if (pinch) {
+    // 第三根手指不参与抓取或缩放，避免误改当前目标。
+    state.mode = 'cancelled';
+    activePointers.set(e.pointerId, state);
+    return;
+  }
+  if (activePointers.size >= 1) {
+    cancelSingleGesture();
+    state.mode = 'cancelled';
+    activePointers.set(e.pointerId, state);
+    if (activePointers.size === 2) startPinch();
+    return;
+  }
+  activePointers.set(e.pointerId, state);
+  state.hit = pickAt(e.clientX, e.clientY);
+  if (state.hit?.actor) scheduleHold(e.pointerId);
 };
+
+canvas.onpointermove = e => {
+  const state = activePointers.get(e.pointerId);
+  if (!state) {
+    follow(e);
+    return;
+  }
+  const now = performance.now();
+  const dx = e.clientX - state.lastX;
+  const dy = e.clientY - state.lastY;
+  const step = Math.hypot(dx, dy);
+  state.lastX = e.clientX;
+  state.lastY = e.clientY;
+  state.path += step;
+  if (state.mode === 'pinch') {
+    updatePinch();
+    return;
+  }
+  if (state.mode === 'cancelled') return;
+  follow(e);
+  if (state.mode === 'pending') {
+    if (state.hit?.actor) {
+      const targetNow = pickAt(e.clientX, e.clientY);
+      const decision = decideGesture({
+        hasActor: true, path: state.path, elapsedMs: now - state.startMs,
+        sameTarget: sameTarget(state.hit, targetNow),
+      });
+      if (decision === 'stroke') beginStroke(state, e);
+      else if (decision === 'hold') beginHold(state);
+      else if (decision === 'cancel') state.mode = 'cancelled';
+    } else {
+      const decision = decideGesture({
+        hasActor: false, path: state.path, elapsedMs: now - state.startMs, sameTarget: false,
+      });
+      if (decision === 'camera') state.mode = 'camera';
+    }
+  } else if (state.mode === 'camera') {
+    yaw = clamp(yaw - dx * .004, -.5, .5);
+    tilt = clamp(tilt + dy * .0025, -.12, .18);
+    applyCamera();
+    showTouchDot(e.clientX, e.clientY, 'camera');
+  } else if (state.mode === 'stroke') {
+    // 持续抚摸时维持本地动作，抬手后自然回落。
+    state.hit.actor.extend(.7);
+    showTouchDot(e.clientX, e.clientY, state.hit.region);
+  }
+};
+
+canvas.onpointerup = e => endPointer(e, false);
+canvas.onpointercancel = e => endPointer(e, true);
+canvas.addEventListener('lostpointercapture', e => {
+  if (activePointers.has(e.pointerId)) endPointer(e, true);
+});
 
 // Only self-contained binary VRM files may reach GLTFLoader.
 function checkModel(data) {
@@ -152,17 +542,22 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
     if (!vrm?.humanoid) throw Error('format');
     if (builtin) stylePortrait(vrm.scene,companion);
     VRMUtils.rotateVRM0(vrm);
+    buildSemantics(vrm);
     const bone = name => vrm.humanoid.getNormalizedBoneNode(name);
     const left = bone('leftUpperArm'), right = bone('rightUpperArm');
     const chest = bone('chest') || bone('spine');
     const head = bone('head');
-    const side = companion ? 'left' : 'right';
-    const elbow = bone(side+'LowerArm'), wrist = bone(side+'Hand');
+    const leftElbow = bone('leftLowerArm'), rightElbow = bone('rightLowerArm');
+    const leftWrist = bone('leftHand'), rightWrist = bone('rightHand');
     if (!head || !left || !right) throw Error('bones');
     if (builtin) vrm.humanoid.getRawBoneNode('head').scale.multiplyScalar(.88);
     left.rotation.z = -1.36;
     right.rotation.z = 1.36;
     vrm.update(0);
+    const leftElbowBase = leftElbow ? leftElbow.rotation.clone() : null;
+    const rightElbowBase = rightElbow ? rightElbow.rotation.clone() : null;
+    const leftWristBase = leftWrist ? leftWrist.rotation.clone() : null;
+    const rightWristBase = rightWrist ? rightWrist.rotation.clone() : null;
     vrm.scene.updateMatrixWorld(true);
     const bounds = new T.Box3().setFromObject(vrm.scene);
     const height = bounds.max.y - bounds.min.y;
@@ -174,18 +569,131 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
     offset.position.set(-(bounds.min.x+bounds.max.x)/2, -bounds.min.y + height*.011, 0);
     root.scale.setScalar(1.98/height);
     if (vrm.lookAt) vrm.lookAt.target = target;
+
+    const defaultSide = companion ? 'left' : 'right';
+    const expressions = new Set((vrm.expressionManager?.expressions ?? []).map(e => e.expressionName));
+    const setExpression = (name, value) => {
+      if (!expressions.has(name)) return;
+      vrm.expressionManager?.setValue(name, Math.max(0, Math.min(1, value)));
+    };
+    const clock = () => performance.now() / 1000;
+    const smooth = value => value * value * (3 - 2 * value);
+    let action = null;
+
     return {
+      id: companion ? 'guest' : 'lead',
       root,
-      pose(t, x, y, wave, blink, breath, dt) {
-        head.rotation.set(-y*.16, x*.27 + .035*Math.sin(t*.7), wave*.1 + .013*breath);
-        if (chest) chest.rotation.set(breath*.016, .035*Math.sin(.82*t), .015*breath);
-        left.rotation.z = -1.36 + .014*breath + (companion ? wave*.59 : 0);
-        right.rotation.z = 1.36 - (companion ? 0 : wave*.59);
-        const sign = companion ? -1 : 1;
-        if (elbow) elbow.rotation.set(0,sign*(.14+wave*.19),-sign*wave*2.49);
-        if (wrist) wrist.rotation.z = wave*.33*Math.sin(t*15);
-        vrm.expressionManager?.setValue('blink', blink);
-        vrm.expressionManager?.setValue('happy', wave*.72);
+      react(kind, side = 'default', duration = 1.4) {
+        const start = clock();
+        action = {kind, side, start, end: duration === Infinity ? Infinity : start + duration};
+      },
+      extend(seconds = .7) {
+        if (!action) return;
+        action.end = Math.max(action.end, clock() + seconds);
+      },
+      settle(seconds = .25) {
+        if (!action) return;
+        action.end = Math.min(action.end, clock() + seconds);
+      },
+      pose(timeNow, phase, x, y, blink, breath, dt) {
+        const t = timeNow + phase;
+        const now = performance.now() / 1000;
+        let kind = '', env = 0, wave = 0;
+        if (action) {
+          if (now >= action.end) {
+            action = null;
+          } else {
+            kind = action.kind;
+            const age = now - action.start;
+            const leftTime = action.end - now;
+            const fadeIn = Math.min(1, age / .18);
+            const fadeOut = action.end === Infinity ? 1 : Math.min(1, leftTime / .28);
+            env = Math.min(smooth(fadeIn), smooth(fadeOut));
+            wave = kind === 'wave'
+              ? Math.sin(Math.PI * Math.min(1, age / (action.end - action.start)))
+              : 0;
+          }
+        }
+        const side = action?.side === 'left' || action?.side === 'right' ? action.side : defaultSide;
+        const xSign = side === 'left' ? -1 : 1;
+        let headX = -y * .16;
+        let headY = x * .27 + .035 * Math.sin(t * .7);
+        let headZ = .013 * breath;
+        let happy = 0, relaxed = 0, surprised = 0;
+        let arm = 0;
+        if (kind === 'wave') {
+          arm = wave;
+          headZ += wave * .1;
+          happy += wave * .72;
+        } else if (kind === 'tap-hair') {
+          headX -= .05 * env;
+          headY += .04 * xSign * env;
+          headZ -= .07 * xSign * env;
+          happy += .45 * env;
+          relaxed += .2 * env;
+        } else if (kind === 'stroke-hair') {
+          headX += .03 * env;
+          headY += .05 * xSign * env;
+          headZ += (.09 * Math.sin(now * 2.2) - .05 * xSign) * env;
+          happy += .5 * env;
+          relaxed += .3 * env;
+        } else if (kind === 'tap-face') {
+          headX += .06 * env;
+          headZ -= .03 * xSign * env;
+          happy += .55 * env;
+          relaxed += .2 * env;
+        } else if (kind === 'stroke-face') {
+          headX += .04 * env;
+          headZ -= .05 * xSign * env;
+          happy += .4 * env;
+          relaxed += .45 * env;
+        } else if (kind === 'tap-sleeve') {
+          arm = .35 * env;
+          headY += .12 * xSign * env;
+          headZ -= .04 * xSign * env;
+          happy += .3 * env;
+          relaxed += .15 * env;
+        } else if (kind === 'stroke-arm') {
+          arm = .45 * env;
+          headY += .1 * xSign * env;
+          headZ -= .04 * xSign * env;
+          happy += .35 * env;
+          relaxed += .25 * env;
+        } else if (kind === 'stroke-body') {
+          headX += .02 * env;
+          headZ += .05 * Math.sin(now * 1.8) * env;
+          relaxed += .35 * env;
+        } else if (kind === 'hold') {
+          headX -= .03 * env;
+          headY += .14 * xSign * env;
+          headZ -= .08 * xSign * env;
+          relaxed += .15 * env;
+          surprised += .35 * env;
+        }
+        head.rotation.set(headX, headY, headZ);
+        if (chest) {
+          chest.rotation.set(
+            breath * .016,
+            .035 * Math.sin(.82 * t),
+            .015 * breath + (kind === 'stroke-body' ? .02 * Math.sin(now * 2.1) * env : 0),
+          );
+        }
+        const pL = side === 'left' ? arm : 0;
+        const pR = side === 'right' ? arm : 0;
+        left.rotation.z = -1.36 + .014 * breath + pL * .59;
+        right.rotation.z = 1.36 - pR * .59;
+        if (leftElbow && leftElbowBase) {
+          leftElbow.rotation.set(leftElbowBase.x, leftElbowBase.y - pL * .33, leftElbowBase.z + pL * 2.49);
+        }
+        if (rightElbow && rightElbowBase) {
+          rightElbow.rotation.set(rightElbowBase.x, rightElbowBase.y + pR * .33, rightElbowBase.z - pR * 2.49);
+        }
+        if (leftWrist && leftWristBase) leftWrist.rotation.z = leftWristBase.z + pL * .33 * Math.sin(t * 15);
+        if (rightWrist && rightWristBase) rightWrist.rotation.z = rightWristBase.z + pR * .33 * Math.sin(t * 15);
+        setExpression('blink', blink);
+        setExpression('happy', happy);
+        setExpression('relaxed', relaxed);
+        setExpression('surprised', surprised);
         vrm.update(dt);
       },
     };
@@ -198,6 +706,7 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
 let revision = 0;
 function replace(actor) {
   if (actor === lead) return resume();
+  cancelAllGestures();
   lead?.root.removeFromParent();
   if (lead && lead !== portrait) VRMUtils.deepDispose(lead.root);
   lead = actor;
@@ -206,12 +715,14 @@ function replace(actor) {
   resume();
 }
 window.resetRole = () => {
+  cancelAllGestures();
   revision++;
   if (!portrait) return useDefault();
   replace(portrait);
   hint('已使用内置角色');
 };
 async function useDefault() {
+  cancelAllGestures();
   const request = revision;
   hint('正在加载人物…',0);
   try {
@@ -222,7 +733,7 @@ async function useDefault() {
     }
     portrait = actor;
     replace(portrait);
-    hint('轻点打招呼 · 滑动让视线跟随', 2000);
+    hint('轻点、抚摸或长按人物 · 空白拖动看视角', 2400);
   } catch (error) {
     console.error('Bundled VRM',error);
     if (request !== revision) return;
@@ -236,6 +747,7 @@ window.showVRM = async (id, url) => {
     document.title = 'failed-' + id;
     return hint('需要可用的 WebGL 2');
   }
+  cancelAllGestures();
   const request = ++revision;
   hint('正在加载人物…', 0);
   try {
@@ -246,7 +758,7 @@ window.showVRM = async (id, url) => {
     }
     replace(actor);
     document.title = 'shown-' + id;
-    hint('轻点打招呼 · 滑动让视线跟随', 2000);
+    hint('轻点、抚摸或长按人物 · 空白拖动看视角', 2400);
   } catch (e) {
     if (request !== revision) return;
     console.error('Role model', e);
@@ -265,9 +777,8 @@ function draw(now) {
   target.position.set(aim.x*3, 1.6+aim.y*2, 3);
   function update(actor, phase) {
     const t = time+phase;
-    const wave = Math.max(0, Math.min(1, (time-(actor.waveAt ?? -10))/1.45));
     const blink = Math.max(0, 1-Math.abs(t%3.95-3.7)*10);
-    actor.pose(t, aim.x, aim.y, Math.sin(Math.PI*wave), blink, Math.sin(2.45*t), dt);
+    actor.pose(time, phase, aim.x, aim.y, blink, Math.sin(2.45*t), dt);
   }
   update(lead, 0);
   if (guest?.root.visible) update(guest, 1.7);
@@ -314,7 +825,11 @@ function resume() {
   sized = false;
   animate();
 }
-window.stageActive = value => { active = value; resume(); };
+window.stageActive = value => {
+  active = value;
+  if (!active) cancelAllGestures();
+  resume();
+};
 window.stageSize = (width, height) => {
   if (width === nativeWidth && height === nativeHeight) return;
   nativeWidth = width;
@@ -324,9 +839,13 @@ window.stageSize = (width, height) => {
 window.addEventListener('resize', () => {
   if (!nativeWidth || Math.round(nativeWidth / devicePixelRatio) !== viewWidth) resume();
 });
-document.addEventListener('visibilitychange', resume);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) cancelAllGestures();
+  resume();
+});
 canvas.addEventListener('webglcontextlost', e => {
   e.preventDefault();
+  cancelAllGestures();
   stop();
   failure.textContent = 'WebGL 已暂停，等待恢复';
 });
