@@ -166,4 +166,56 @@ class RoleModelRepositoryTest {
         assertTrue(result is RoleModelImport.Failed)
         assertEquals("role_models/keep.vrm", dao.items.getValue("f1").modelRef)
     }
+
+    // ---- v0.9.2：内置人物单品换装 ----
+
+    @Test
+    fun `outfit is saved for builtin friend and survives binding and resetting a model`() = runTest {
+        val (repo, dao, store) = newRepo()
+        assertTrue(repo.setOutfit("f1", "top-sailor|bottom-plum|shoes-cocoa"))
+        assertEquals("top-sailor|bottom-plum|shoes-cocoa", repo.observeStatus("f1").first().outfit)
+        assertNull(repo.effectiveRef("f1"))
+
+        // 绑定导入模型不清空已选穿搭；恢复内置人物后继续按它显示。
+        store.files["role_models/a.vrm"] = byteArrayOf(1)
+        assertTrue(repo.bind("f1", "role_models/a.vrm"))
+        assertEquals("top-sailor|bottom-plum|shoes-cocoa", dao.items.getValue("f1").outfit)
+
+        repo.reset("f1")
+        assertNull(dao.items.getValue("f1").modelRef)
+        assertEquals("top-sailor|bottom-plum|shoes-cocoa", dao.items.getValue("f1").outfit)
+        assertEquals("top-sailor|bottom-plum|shoes-cocoa", repo.observeStatus("f1").first().outfit)
+    }
+
+    @Test
+    fun `unknown outfit keys normalize and default outfit leaves no empty row`() = runTest {
+        val (repo, dao, _) = newRepo()
+        assertFalse(repo.setOutfit("nobody", "top-sailor|bottom-plum|shoes-cocoa"))
+
+        // 未知键规范化后是默认穿搭：没有模型引用时不产生空绑定记录。
+        assertTrue(repo.setOutfit("f1", "bogus"))
+        assertNull(dao.items["f1"])
+        assertEquals(RoleOutfit.DEFAULT, repo.observeStatus("f1").first().outfit)
+
+        assertTrue(repo.setOutfit("f1", "top-ink|nonsense|shoes-ivory"))
+        assertEquals("top-ink|bottom-slate|shoes-ivory", dao.items.getValue("f1").outfit)
+
+        assertTrue(repo.setOutfit("f1", RoleOutfit.DEFAULT))
+        assertNull(dao.items["f1"])
+    }
+
+    @Test
+    fun `replacing a model keeps its outfit and two friends keep outfits apart`() = runTest {
+        val (repo, dao, store) = newRepo()
+        store.files["role_models/old.vrm"] = byteArrayOf(1)
+        store.files["role_models/new.vrm"] = byteArrayOf(2)
+        assertTrue(repo.bind("f1", "role_models/old.vrm"))
+        assertTrue(repo.setOutfit("f1", "top-sailor|bottom-slate|shoes-cocoa"))
+        assertTrue(repo.setOutfit("f2", "top-ink|bottom-plum|shoes-ivory"))
+        assertTrue(repo.bind("f1", "role_models/new.vrm"))
+
+        assertEquals("role_models/new.vrm", dao.items.getValue("f1").modelRef)
+        assertEquals("top-sailor|bottom-slate|shoes-cocoa", dao.items.getValue("f1").outfit)
+        assertEquals("top-ink|bottom-plum|shoes-ivory", dao.items.getValue("f2").outfit)
+    }
 }

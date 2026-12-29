@@ -346,6 +346,8 @@ class BackupRepository @Inject constructor(
         val friendModels = friendModelDao.listAll().map {
             com.aichat.app.data.local.BackupFriendModel(
                 friendId = it.friendId, modelRef = it.modelRef, updatedAt = it.updatedAt,
+                outfit = com.aichat.app.data.rolemodel.RoleOutfit.sanitize(it.outfit)
+                    .takeUnless { key -> key == com.aichat.app.data.rolemodel.RoleOutfit.DEFAULT },
             )
         }
         return BackupFile(
@@ -738,24 +740,34 @@ class BackupRepository @Inject constructor(
                     }
                 )
             }
-            // 3D 模型绑定（v9）：只还原合法且文件可用（随包带回或本地已存在）的引用；
-            // 缺失/不合法的引用跳过并保留原有绑定，不覆盖好友其他资料。
-            val validModels = file.friendModels.filter { it.friendId in friendIds && com.aichat.app.data.rolemodel.RoleModelRefs.isRef(it.modelRef) }
-            val restoredModels = validModels.filter { binding ->
-                val ref = binding.modelRef!!
-                ref in media || roleModelStore?.exists(ref) == true
+            // 3D 模型绑定（v9）与内置穿搭（v10）：只还原合法且文件可用（随包带回或本地已存在）的引用；
+            // 缺失/不合法的引用跳过并保留原有绑定，不覆盖好友其他资料。只有穿搭、没有模型引用的记录同样恢复。
+            var skippedModels = 0
+            val restoredModels = ArrayList<com.aichat.app.data.local.FriendModelEntity>()
+            file.friendModels.forEach { binding ->
+                if (binding.friendId !in friendIds) return@forEach
+                val ref = binding.modelRef
+                val outfit = com.aichat.app.data.rolemodel.RoleOutfit.sanitize(binding.outfit)
+                    .takeUnless { key -> key == com.aichat.app.data.rolemodel.RoleOutfit.DEFAULT }
+                val updatedAt = if (binding.updatedAt > 0) binding.updatedAt else System.currentTimeMillis()
+                if (ref != null) {
+                    if (!com.aichat.app.data.rolemodel.RoleModelRefs.isRef(ref)) return@forEach
+                    if (ref !in media && roleModelStore?.exists(ref) != true) {
+                        skippedModels++
+                        return@forEach
+                    }
+                    restoredModels += com.aichat.app.data.local.FriendModelEntity(
+                        friendId = binding.friendId, modelRef = ref, updatedAt = updatedAt, outfit = outfit,
+                    )
+                } else if (outfit != null) {
+                    restoredModels += com.aichat.app.data.local.FriendModelEntity(
+                        friendId = binding.friendId, modelRef = null, updatedAt = updatedAt, outfit = outfit,
+                    )
+                }
             }
             if (restoredModels.isNotEmpty()) {
-                friendModelDao.upsertAll(
-                    restoredModels.map {
-                        com.aichat.app.data.local.FriendModelEntity(
-                            friendId = it.friendId, modelRef = it.modelRef,
-                            updatedAt = if (it.updatedAt > 0) it.updatedAt else System.currentTimeMillis(),
-                        )
-                    }
-                )
+                friendModelDao.upsertAll(restoredModels)
             }
-            val skippedModels = validModels.size - restoredModels.size
 
             BackupStats(
                 friends = file.friends.size,
@@ -775,7 +787,7 @@ class BackupRepository @Inject constructor(
                 todos = validTodos.size,
                 reminders = validReminders.size,
                 mediaFiles = mediaCount,
-                models = restoredModels.size,
+                models = restoredModels.count { it.modelRef != null },
                 skippedStaleStreaming = skippedStale,
                 overwritten = overwritten,
                 warnings = if (skippedModels > 0) {

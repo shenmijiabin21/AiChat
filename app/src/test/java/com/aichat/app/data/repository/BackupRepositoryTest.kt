@@ -854,7 +854,7 @@ class BackupRepositoryTest {
     fun `schema version 8 export is accepted and older backups remain compatible`() = runTest {
         seed()
         val json = repository.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 9"))
+        assertTrue(json.contains("\"schemaVersion\": 10"))
         val old = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"旧友"}]}"""
         val target = newRepository()
         assertTrue(target.importJson(old) is BackupResult.Success)
@@ -951,7 +951,7 @@ class BackupRepositoryTest {
         val sourceFriends = FakeFriendDao().apply { items["f1"] = sealed }
         val source = newRepository(friends = sourceFriends)
         val json = source.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 9"))
+        assertTrue(json.contains("\"schemaVersion\": 10"))
         assertTrue(json.contains("独立插画师"))
 
         val targetFriends = FakeFriendDao()
@@ -1005,7 +1005,7 @@ class BackupRepositoryTest {
             events = sourceEvents, plans = sourcePlans,
         )
         val json = source.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 9"))
+        assertTrue(json.contains("\"schemaVersion\": 10"))
         assertTrue(json.contains("日本七日自由行"))
 
         val targetEvents = FakeEventDao()
@@ -1074,7 +1074,9 @@ class BackupRepositoryTest {
         seed()
         val modelBytes = minimalVrmGlb()
         val models = FakeFriendModelDao().apply {
-            items["f1"] = com.aichat.app.data.local.FriendModelEntity("f1", "role_models/a.vrm", 7)
+            items["f1"] = com.aichat.app.data.local.FriendModelEntity(
+                "f1", "role_models/a.vrm", 7, "top-sailor|bottom-plum|shoes-cocoa",
+            )
         }
         val sourceMedia = MemoryMediaStore().apply { files["role_models/a.vrm"] = modelBytes }
         val source = newRepository(
@@ -1083,8 +1085,9 @@ class BackupRepositoryTest {
             friendModels = models, mediaStore = sourceMedia,
         )
         val json = source.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 9"))
+        assertTrue(json.contains("\"schemaVersion\": 10"))
         assertTrue(json.contains("role_models/a.vrm"))
+        assertTrue(json.contains("top-sailor|bottom-plum|shoes-cocoa"))
 
         val zip = source.exportZip(includeMedia = true)
         val targetModels = FakeFriendModelDao()
@@ -1105,7 +1108,23 @@ class BackupRepositoryTest {
         assertTrue(result is BackupResult.Success)
         assertEquals(1, (result as BackupResult.Success).stats.models)
         assertEquals("role_models/a.vrm", targetModels.items.getValue("f1").modelRef)
+        assertEquals("top-sailor|bottom-plum|shoes-cocoa", targetModels.items.getValue("f1").outfit)
         assertEquals(modelBytes.toList(), targetMedia.files.getValue("role_models/a.vrm").toList())
+    }
+
+    @Test
+    fun `v10 backup restores builtin outfit without a model file and normalizes unknown items`() = runTest {
+        val json = """{"schemaVersion":10,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"},{"id":"f2","name":"小景"}],""" +
+            """"friendModels":[{"friendId":"f1","outfit":"top-sailor|bottom-plum|shoes-cocoa"},""" +
+            """{"friendId":"f2","outfit":"top-bogus|bottom-plum|shoes-ivory"},{"friendId":"missing","outfit":"top-ink|bottom-slate|shoes-cocoa"}]}"""
+        val models = FakeFriendModelDao()
+        val result = newRepository(friendModels = models).importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertEquals("top-sailor|bottom-plum|shoes-cocoa", models.items.getValue("f1").outfit)
+        assertEquals(null, models.items.getValue("f1").modelRef)
+        assertEquals("top-cream|bottom-plum|shoes-ivory", models.items.getValue("f2").outfit)
+        assertEquals(0, (result as BackupResult.Success).stats.models)
+        assertFalse(models.items.containsKey("missing"))
     }
 
     @Test

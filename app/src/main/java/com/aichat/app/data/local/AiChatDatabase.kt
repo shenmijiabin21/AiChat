@@ -27,7 +27,7 @@ import androidx.room.TypeConverters
         ReminderEntity::class,
         FriendModelEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 @TypeConverters(Converter::class)

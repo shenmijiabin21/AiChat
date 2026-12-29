@@ -130,8 +130,10 @@ object BackupValidator {
         if (orphanRoleRecords > 0) warnings += "跳过 $orphanRoleRecords 条指向不存在好友的角色记录"
         val orphanGroupMemberThreads = file.groupMembers.map { it.threadId }.toSet() - threadIds
         if (orphanGroupMemberThreads.isNotEmpty()) warnings += "跳过 ${orphanGroupMemberThreads.size} 个无效群成员引用"
+        // 没有模型引用、只有内置穿搭的记录（v10）是合法的；只拒绝指向不存在好友或非法模型引用的条目。
         val orphanModels = file.friendModels.count {
-            it.friendId !in friendIds || !com.aichat.app.data.rolemodel.RoleModelRefs.isRef(it.modelRef)
+            it.friendId !in friendIds ||
+                (it.modelRef != null && !com.aichat.app.data.rolemodel.RoleModelRefs.isRef(it.modelRef))
         }
         if (orphanModels > 0) warnings += "跳过 $orphanModels 个无效或指向不存在好友的 3D 形象绑定"
 

@@ -5,6 +5,7 @@ import com.aichat.app.data.local.FriendDao
 import com.aichat.app.data.local.FriendModelDao
 import com.aichat.app.data.local.FriendModelEntity
 import com.aichat.app.data.rolemodel.RoleModelFileStore
+import com.aichat.app.data.rolemodel.RoleOutfit
 import com.aichat.app.data.rolemodel.RoleModelRefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -13,10 +14,15 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 好友当前 3D 形象状态：ref 为有效本地引用（null 表示使用内置默认人物）；missing 表示原绑定文件已缺失。 */
+/**
+ * 好友当前 3D 形象状态：
+ * ref 为有效本地引用（null 表示使用内置默认人物）；missing 表示原绑定文件已缺失；
+ * outfit 为内置人物单品穿搭规范键（始终有值，默认穿搭为 RoleOutfit.DEFAULT）。
+ */
 data class RoleModelStatus(
     val ref: String? = null,
     val missing: Boolean = false,
+    val outfit: String = RoleOutfit.DEFAULT,
 )
 
 sealed interface RoleModelImport {
@@ -40,11 +46,12 @@ class RoleModelRepository @Inject constructor(
     fun observeStatus(friendId: String): Flow<RoleModelStatus> =
         dao.observeByFriend(friendId).map { entity ->
             val raw = entity?.modelRef
+            val outfit = RoleOutfit.sanitize(entity?.outfit)
             when {
-                raw == null -> RoleModelStatus()
-                !RoleModelRefs.isRef(raw) -> RoleModelStatus(missing = true)
-                store.exists(raw) -> RoleModelStatus(ref = raw)
-                else -> RoleModelStatus(missing = true)
+                raw == null -> RoleModelStatus(outfit = outfit)
+                !RoleModelRefs.isRef(raw) -> RoleModelStatus(missing = true, outfit = outfit)
+                store.exists(raw) -> RoleModelStatus(ref = raw, outfit = outfit)
+                else -> RoleModelStatus(missing = true, outfit = outfit)
             }
         }
 
@@ -67,9 +74,18 @@ class RoleModelRepository @Inject constructor(
         if (!RoleModelRefs.isRef(ref)) return false
         if (friendDao.findById(friendId) == null) return false
         if (!store.exists(ref)) return false
-        val previous = dao.findById(friendId)?.modelRef
-        dao.upsert(FriendModelEntity(friendId = friendId, modelRef = ref, updatedAt = System.currentTimeMillis()))
-        if (previous != null && previous != ref) discardIfUnreferenced(previous)
+        val previous = dao.findById(friendId)
+        // 换模型不重置该好友已选的内置穿搭：恢复内置人物时仍按原穿搭显示。
+        dao.upsert(
+            FriendModelEntity(
+                friendId = friendId,
+                modelRef = ref,
+                updatedAt = System.currentTimeMillis(),
+                outfit = previous?.outfit,
+            )
+        )
+        val old = previous?.modelRef
+        if (old != null && old != ref) discardIfUnreferenced(old)
         return true
     }
 
@@ -89,9 +105,38 @@ class RoleModelRepository @Inject constructor(
 
     /** 恢复内置人物：删除绑定记录并清理不再被引用的文件。 */
     suspend fun reset(friendId: String) {
-        val old = dao.findById(friendId)?.modelRef
-        dao.delete(friendId)
+        val entity = dao.findById(friendId) ?: return
+        val old = entity.modelRef
+        // 保留已选穿搭：只清空模型引用；没有穿搭记录时继续删除整行。
+        if (entity.outfit == null) {
+            dao.delete(friendId)
+        } else {
+            dao.upsert(entity.copy(modelRef = null, updatedAt = System.currentTimeMillis()))
+        }
         discardIfUnreferenced(old)
+    }
+
+    /**
+     * 保存好友当前的内置人物穿搭。键会被规范化为 RoleOutfit 的紧凑格式；
+     * 默认穿搭不落库（没有模型引用时整行删除），避免产生空绑定记录。
+     */
+    suspend fun setOutfit(friendId: String, key: String): Boolean {
+        if (friendDao.findById(friendId) == null) return false
+        val previous = dao.findById(friendId)
+        val outfit = RoleOutfit.sanitize(key).takeUnless { it == RoleOutfit.DEFAULT }
+        if (outfit == null && previous?.modelRef == null) {
+            if (previous != null) dao.delete(friendId)
+            return true
+        }
+        dao.upsert(
+            FriendModelEntity(
+                friendId = friendId,
+                modelRef = previous?.modelRef,
+                updatedAt = System.currentTimeMillis(),
+                outfit = outfit,
+            )
+        )
+        return true
     }
 
     /** 删除好友后清理其绑定：删记录并按引用计数清理文件（调用方在好友删除事务完成后调用）。 */

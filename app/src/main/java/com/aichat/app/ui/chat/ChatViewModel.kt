@@ -128,6 +128,8 @@ data class ChatUiState(
     /** 当前好友 3D 形象：有效本地模型引用（null = 内置人物）；[roleModelMissing] 表示原绑定文件缺失。 */
     val roleModelRef: String? = null,
     val roleModelMissing: Boolean = false,
+    /** 当前好友内置人物的单品穿搭规范键（见 RoleOutfit）；导入模型不换装，保留原样。 */
+    val roleOutfit: String = com.aichat.app.data.rolemodel.RoleOutfit.DEFAULT,
     /** 已复制校验、等待渲染层确认首帧的候选模型；确认后提交绑定，失败或关闭时清理。 */
     val pendingRoleModelRef: String? = null,
 ) {
@@ -266,7 +268,13 @@ class ChatViewModel @Inject constructor(
                 }
                 launch {
                     roleModelRepository.observeStatus(friend.id).collect { status ->
-                        _state.update { it.copy(roleModelRef = status.ref, roleModelMissing = status.missing) }
+                        _state.update {
+                            it.copy(
+                                roleModelRef = status.ref,
+                                roleModelMissing = status.missing,
+                                roleOutfit = status.outfit,
+                            )
+                        }
                     }
                 }
             }
@@ -709,6 +717,27 @@ class ChatViewModel @Inject constructor(
 
     /** 供 3D 舞台按白名单流式读取模型文件（已绑定或候选）。 */
     fun openRoleModel(ref: String?): java.io.InputStream? = roleModelRepository.openStream(ref)
+
+    /**
+     * 保存当前好友的内置人物穿搭（单品换装确认）。
+     * 只在写入成功后更新界面状态；失败时保持原穿搭，场景由舞台按原值回滚预览。
+     */
+    suspend fun saveRoleOutfit(key: String): Boolean {
+        val friendId = _state.value.friend?.id ?: return false
+        modelMessage = null
+        if (!com.aichat.app.data.rolemodel.RoleOutfit.isCanonical(key)) {
+            modelMessage = "保存穿搭失败，已恢复原穿搭"
+            return false
+        }
+        val saved = runCatching { roleModelRepository.setOutfit(friendId, key) }.getOrDefault(false)
+        if (saved) {
+            _state.update { it.copy(roleOutfit = key) }
+            modelMessage = "已保存穿搭"
+        } else {
+            modelMessage = "保存穿搭失败，已恢复原穿搭"
+        }
+        return saved
+    }
 
     /** 回复完成后按角色配置自动朗读（autoRead）；群聊只朗读最后一个完成回复的成员。 */
     private fun maybeAutoSpeak(message: Message) {

@@ -384,6 +384,8 @@ fun ChatScreen(
                         modelRef = state.roleModelRef,
                         modelMissing = state.roleModelMissing,
                         pendingModelRef = state.pendingRoleModelRef,
+                        outfit = state.roleOutfit,
+                        onOutfitSave = viewModel::saveRoleOutfit,
                         notice = notice,
                         openModel = viewModel::openRoleModel,
                         onPickModel = viewModel::stageRoleModel,

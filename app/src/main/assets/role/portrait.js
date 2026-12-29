@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {findItem, parseOutfit} from './wardrobe.js';
 
 // Only the bundled avatar has these named texture sets. Preserve the authored
 // eye highlights, lash line and mouth layers, including their original shading.
@@ -47,18 +48,24 @@ export function stylePortrait(root, companion) {
       }
       if (m.name.startsWith('Tops')) {
         m.color.set(companion ? 0x80bcc3 : 0xe8cfcb);
+        // 衣柜变体通过 uniform 改下摆滚边颜色与强度，不重新编译着色器。
+        const trim = {value: new T.Color(companion ? 0x51767b : 0x938280)};
+        const strength = {value: .37};
+        m.userData.knit = {trim, strength};
         // The coordinates here are bind-pose metres of the bundled shirt.
         // The trim therefore stays attached as the shoulders and sleeves move.
-        m.customProgramCacheKey = () => 'knit-v1';
+        m.customProgramCacheKey = () => 'knit-v2';
         m.onBeforeCompile = shader => {
+          shader.uniforms.uTrim = trim;
+          shader.uniforms.uTrimStrength = strength;
           shader.vertexShader = 'varying vec3 shirt;\n' + shader.vertexShader.replace(
             '#include <begin_vertex>', '#include <begin_vertex>\nshirt = position;');
-          shader.fragmentShader = 'varying vec3 shirt;\n' + shader.fragmentShader.replace(
+          shader.fragmentShader = 'uniform vec3 uTrim;\nuniform float uTrimStrength;\nvarying vec3 shirt;\n' + shader.fragmentShader.replace(
             '#include <color_fragment>', `#include <color_fragment>
             float hem = min(shirt.y-.83, .32-abs(shirt.x));
             float stripe = 1.-smoothstep(.002,.004,abs(hem-.019));
             stripe += 1.-smoothstep(.001,.003,abs(hem-.029));
-            diffuseColor.rgb *= 1.-.37*stripe;
+            diffuseColor.rgb = mix(diffuseColor.rgb, uTrim, clamp(stripe,0.,1.)*uTrimStrength);
             float folds = sin(shirt.x*103.+5.*shirt.y+2.*sin(19.*shirt.y));
             diffuseColor.rgb *= 1.+.052*folds*(1.-smoothstep(.83,1.14,shirt.y));
             diffuseColor.rgb *= .86+.14*smoothstep(0.,.10,hem);
@@ -99,6 +106,35 @@ export function stylePortrait(root, companion) {
         accent + '\n#include <opaque_fragment>');
     };
   });
+}
+
+/**
+ * 按衣柜键给内置人物的上衣、下装和鞋设置材质变体，返回被改动的材质数。
+ * 只作用于当前实例自己的材质（glTF 每次加载都会新建材质），
+ * 另一位角色或导入模型不受影响。原始颜色在首次改动前保存，用于还原默认单品。
+ */
+export function applyBuiltinOutfit(root, key) {
+  const outfit = parseOutfit(key);
+  let matched = 0;
+  root.traverse(node => {
+    const m = node.material;
+    if (!m?.isMeshStandardMaterial) return;
+    const name = m.name || '';
+    let item = null;
+    if (name.startsWith('Tops_')) item = findItem('top', outfit.top);
+    else if (name.startsWith('Bottoms_')) item = findItem('bottom', outfit.bottom);
+    else if (name.startsWith('Shoes_')) item = findItem('shoes', outfit.shoes);
+    if (!item) return;
+    const authored = m.userData.authoredColor || (m.userData.authoredColor = m.color.clone());
+    if (item.tint == null) m.color.copy(authored);
+    else m.color.setHex(item.tint);
+    if (item.trim != null && m.userData.knit) {
+      m.userData.knit.trim.value.setHex(item.trim);
+      m.userData.knit.strength.value = item.stripe ?? .37;
+    }
+    matched++;
+  });
+  return matched;
 }
 
 export function contactShadow() {

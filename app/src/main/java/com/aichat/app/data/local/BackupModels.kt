@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
  * v7 增加：好友扩展角色资料（RoleProfile），旧备份缺少该字段时按空白资料处理。
  * v8 增加：重要事件的发生时间、结果、跟进状态与追问时间；规划方案（PlanItem）。
  * v9 增加：好友 3D 模型绑定（FriendModelBinding）；ZIP 备份可选附带 role_models 文件。
+ * v10 增加：3D 模型绑定上的内置人物单品穿搭键（outfit；没有模型引用的好友也可单独携带穿搭）。
  */
 @Serializable
 data class BackupFile(
@@ -40,7 +41,7 @@ data class BackupFile(
     val friendModels: List<BackupFriendModel> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 9
+        const val SCHEMA_VERSION = 10
     }
 }
 
@@ -49,6 +50,7 @@ data class BackupFriendModel(
     val friendId: String,
     val modelRef: String? = null,
     val updatedAt: Long = 0,
+    val outfit: String? = null,
 )
 
 @Serializable

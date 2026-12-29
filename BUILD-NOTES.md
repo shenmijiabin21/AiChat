@@ -116,10 +116,11 @@ configurations.configureEach {
 
 ## 8. 3D 角色的纯逻辑测试
 
-`app/src/main/assets/role/gesture.js` 不依赖 DOM、three 或 Android，可用 Node 直接验证手势阈值、轻点判定、抚摸强度和双指缩放范围：
+`app/src/main/assets/role/gesture.js` 与 `wardrobe.js` 不依赖 DOM、three 或 Android，可用 Node 直接验证手势阈值、轻点判定、抚摸强度、双指缩放范围和单品穿搭键（`wardrobe.test.mjs` 还会核对 JS 与 `RoleOutfit.kt` 的单品 ID 是否一致）：
 
 ```powershell
 node --test app/src/test/js/gesture.test.mjs
+node --test app/src/test/js/wardrobe.test.mjs
 ```
 
 新增 `app/src/main/assets/role/` 下的脚本时，必须同时登记到 [RoleStage.kt](app/src/main/java/com/aichat/app/ui/chat/RoleStage.kt) 的 `assets` 白名单，否则 WebView 会收到 404。检查脚本语法可把文件复制为 `.mjs` 后执行 `node --check`；WebView 侧仍需真机确认 WebGL 2、指针事件和手势阈值。

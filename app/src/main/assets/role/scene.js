@@ -2,11 +2,12 @@ import * as T from 'three';
 import {GLTFLoader} from './vendor/loaders/GLTFLoader.js';
 import {VRMLoaderPlugin, VRMUtils} from './vendor/three-vrm.module.min.js';
 import {makeRoom} from './studio.js';
-import {preparePortrait, stylePortrait, contactShadow} from './portrait.js';
+import {preparePortrait, stylePortrait, contactShadow, applyBuiltinOutfit} from './portrait.js';
 import {
   GESTURE, decideGesture, acceptsTap, strokeIntensity, pinchDistance, pinchZoom,
   humanoidRole, materialKind, regionFor,
 } from './gesture.js';
+import {defaultOutfitKey, isCanonicalOutfit} from './wardrobe.js';
 
 const canvas = document.querySelector('canvas');
 const notice = document.querySelector('#notice');
@@ -21,6 +22,8 @@ const scene = new T.Scene();
 const camera = new T.OrthographicCamera(-1, 1, 1, -1, .1, 30);
 makeRoom(scene);
 let lead, guest, portrait;
+// 当前穿搭键：由原生端传入（已保存的或预览中），内置人物加载和替换后都按它应用。
+let currentOutfit = defaultOutfitKey();
 const shadows = [contactShadow(),contactShadow()];
 scene.add(...shadows);
 const pointer = new T.Vector2();
@@ -540,7 +543,12 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
   const vrm = gltf.userData.vrm;
   try {
     if (!vrm?.humanoid) throw Error('format');
-    if (builtin) stylePortrait(vrm.scene,companion);
+    // 内置人物的上衣、下装和鞋可按材质单独换装；伙伴与导入模型保留原装。
+    let wardrobe = false;
+    if (builtin) {
+      stylePortrait(vrm.scene,companion);
+      if (!companion) wardrobe = applyBuiltinOutfit(vrm.scene, currentOutfit) > 0;
+    }
     VRMUtils.rotateVRM0(vrm);
     buildSemantics(vrm);
     const bone = name => vrm.humanoid.getNormalizedBoneNode(name);
@@ -583,6 +591,10 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
     return {
       id: companion ? 'guest' : 'lead',
       root,
+      wardrobe,
+      applyOutfit(key) {
+        return wardrobe ? applyBuiltinOutfit(root, key) > 0 : false;
+      },
       react(kind, side = 'default', duration = 1.4) {
         const start = clock();
         action = {kind, side, start, end: duration === Infinity ? Infinity : start + duration};
@@ -705,13 +717,17 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
 
 let revision = 0;
 function replace(actor) {
-  if (actor === lead) return resume();
+  if (actor === lead) {
+    if (lead?.wardrobe) lead.applyOutfit(currentOutfit);
+    return resume();
+  }
   cancelAllGestures();
   lead?.root.removeFromParent();
   if (lead && lead !== portrait) VRMUtils.deepDispose(lead.root);
   lead = actor;
   button.hidden = false;
   scene.add(lead.root);
+  if (lead.wardrobe) lead.applyOutfit(currentOutfit);
   resume();
 }
 window.resetRole = () => {
@@ -765,6 +781,15 @@ window.showVRM = async (id, url) => {
     hint(e.message === 'size' ? '人物文件不能超过 32 MiB' : '无法载入该 VRM 文件，已保留原形象');
     document.title = 'failed-' + id;
   }
+};
+
+// 单品换装：原生端只传规范键；预览、保存和取消都走同一入口，失败时由原生端改回已保存穿搭。
+window.showOutfit = key => {
+  if (!isCanonicalOutfit(key)) return 'invalid';
+  currentOutfit = key;
+  if (!lead) return 'ok';
+  if (!lead.wardrobe) return 'unsupported';
+  return lead.applyOutfit(key) ? 'ok' : 'unsupported';
 };
 
 let frame = 0, timer = 0, last = 0, start = 0, count = 0, active = true;
