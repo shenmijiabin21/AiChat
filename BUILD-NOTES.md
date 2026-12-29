@@ -116,7 +116,7 @@ configurations.configureEach {
 
 ## 8. 3D 角色的纯逻辑测试
 
-`app/src/main/assets/role/gesture.js`、`wardrobe.js` 与 `cloth.js` 不依赖 DOM、three 或 Android，可用 Node 直接验证手势阈值、轻点判定、抚摸强度、双指缩放范围、单品穿搭键（`wardrobe.test.mjs` 还会核对 JS 与 `RoleOutfit.kt` 的单品 ID 是否一致）以及袖口拉伸上限和弹簧回弹：
+`app/src/main/assets/role/gesture.js`、`wardrobe.js` 与 `cloth.js` 不依赖 DOM、three 或 Android，可用 Node 直接验证手势阈值、轻点判定、抚摸强度、双指缩放范围、单品穿搭键（`wardrobe.test.mjs` 还会核对 JS 与 `RoleOutfit.kt` 的单品 ID 是否一致）以及袖口拉伸上限、弹簧回弹与破口椭圆判定：
 
 ```powershell
 node --test app/src/test/js/gesture.test.mjs

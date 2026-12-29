@@ -1,6 +1,6 @@
 import * as T from 'three';
 import {findItem, parseOutfit} from './wardrobe.js';
-import {CLOTH} from './cloth.js';
+import {CLOTH, TEAR} from './cloth.js';
 
 // Only the bundled avatar has these named texture sets. Preserve the authored
 // eye highlights, lash line and mouth layers, including their original shading.
@@ -60,15 +60,29 @@ export function stylePortrait(root, companion) {
           radius: {value: CLOTH.RADIUS},
         };
         m.userData.grab = grab;
+        // 局部破损：每件上衣最多 TEAR.MAX 处破口，数据在绑定姿态坐标里，随骨骼运动贴合衣料。
+        const tear = {
+          count: {value: 0},
+          center: {value: Array.from({length: TEAR.MAX}, () => new T.Vector3())},
+          direction: {value: Array.from({length: TEAR.MAX}, () => new T.Vector3(1, 0, 0))},
+          size: {value: Array.from({length: TEAR.MAX}, () => new T.Vector2())},
+          seed: {value: Array.from({length: TEAR.MAX}, () => 0)},
+        };
+        m.userData.tear = tear;
         // The coordinates here are bind-pose metres of the bundled shirt.
         // The trim therefore stays attached as the shoulders and sleeves move.
-        m.customProgramCacheKey = () => 'knit-v3';
+        m.customProgramCacheKey = () => 'knit-v4';
         m.onBeforeCompile = shader => {
           shader.uniforms.uTrim = trim;
           shader.uniforms.uTrimStrength = strength;
           shader.uniforms.uGrabAnchor = grab.anchor;
           shader.uniforms.uGrabOffset = grab.offset;
           shader.uniforms.uGrabRadius = grab.radius;
+          shader.uniforms.uTearCount = tear.count;
+          shader.uniforms.uTearCenter = tear.center;
+          shader.uniforms.uTearDir = tear.direction;
+          shader.uniforms.uTearSize = tear.size;
+          shader.uniforms.uTearSeed = tear.seed;
           shader.vertexShader =
             'uniform vec3 uGrabAnchor;\nuniform vec3 uGrabOffset;\nuniform float uGrabRadius;\nvarying vec3 shirt;\n' +
             shader.vertexShader.replace(
@@ -79,7 +93,19 @@ export function stylePortrait(root, companion) {
               float grabWeight = smoothstep(uGrabRadius, 0.0, grabDistance);
               transformed += uGrabOffset * (grabWeight * grabWeight);
             `);
-          shader.fragmentShader = 'uniform vec3 uTrim;\nuniform float uTrimStrength;\nvarying vec3 shirt;\n' + shader.fragmentShader.replace(
+          shader.fragmentShader = `uniform vec3 uTrim;
+uniform float uTrimStrength;
+uniform int uTearCount;
+uniform vec3 uTearCenter[${TEAR.MAX}];
+uniform vec3 uTearDir[${TEAR.MAX}];
+uniform vec2 uTearSize[${TEAR.MAX}];
+uniform float uTearSeed[${TEAR.MAX}];
+varying vec3 shirt;
+float tearNoise(vec3 p, float seed) {
+  vec3 q = p * 1.7 + seed;
+  return fract(sin(dot(q, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+` + shader.fragmentShader.replace(
             '#include <color_fragment>', `#include <color_fragment>
             float hem = min(shirt.y-.83, .32-abs(shirt.x));
             float stripe = 1.-smoothstep(.002,.004,abs(hem-.019));
@@ -88,6 +114,22 @@ export function stylePortrait(root, companion) {
             float folds = sin(shirt.x*103.+5.*shirt.y+2.*sin(19.*shirt.y));
             diffuseColor.rgb *= 1.+.052*folds*(1.-smoothstep(.83,1.14,shirt.y));
             diffuseColor.rgb *= .86+.14*smoothstep(0.,.10,hem);
+            for (int i = 0; i < ${TEAR.MAX}; i++) {
+              if (i >= uTearCount) break;
+              vec3 rel = shirt - uTearCenter[i];
+              float along = dot(rel, uTearDir[i]);
+              float across = length(rel - uTearDir[i] * along);
+              float halfLen = max(uTearSize[i].x * .5, .0001);
+              float lens = 1. - clamp(along / halfLen, -1., 1.) * clamp(along / halfLen, -1., 1.);
+              float fiber = tearNoise(shirt * 160., uTearSeed[i]);
+              float rim = uTearSize[i].y * lens;
+              if (lens > 0. && across < rim * (.82 + .36 * fiber)) discard;
+              float edge = rim * (1.3 + .9 * fiber);
+              if (lens > 0. && across < edge) {
+                diffuseColor.rgb = mix(diffuseColor.rgb * .52, diffuseColor.rgb,
+                  smoothstep(rim * (.9 + .2 * fiber), edge, across));
+              }
+            }
           `);
         };
       }

@@ -403,6 +403,8 @@ internal fun RoleStage(
                         browser?.evaluateJavascript("window.showOutfit(${jsString(outfit)})", null)
                         wardrobeOpen = false
                     },
+                    onUndoTear = { browser?.evaluateJavascript("window.undoTear?.()", null) },
+                    onRepairCloth = { browser?.evaluateJavascript("window.repairCloth?.()", null) },
                 )
             }
             if (caption.isNotBlank()) {
@@ -425,6 +427,8 @@ private fun WardrobePanel(
     onPick: (String, String) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit,
+    onUndoTear: () -> Unit,
+    onRepairCloth: () -> Unit,
 ) {
     val selected = remember(draft) { RoleOutfit.idsBySlot(draft) }
     Column(
@@ -463,6 +467,24 @@ private fun WardrobePanel(
             )
             TextButton(onClick = onCancel) { Text("取消", color = ink) }
             TextButton(onClick = onSave) { Text("保存穿搭", color = ink, fontWeight = FontWeight.SemiBold) }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = onUndoTear,
+                modifier = Modifier.height(30.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) { Text("撤销破口", color = ink, fontSize = 12.sp) }
+            TextButton(
+                onClick = onRepairCloth,
+                modifier = Modifier.height(30.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) { Text("修复上衣", color = ink, fontSize = 12.sp) }
+            Text(
+                "破口仅在本次试穿保留",
+                color = ink.copy(alpha = .6f),
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }

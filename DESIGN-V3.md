@@ -22,7 +22,7 @@
 
 ## 2. 现有基础与改动边界
 
-当前源码为 [Android v0.9.3](app/build.gradle.kts)，最低 API 26、目标 API 36，采用 Kotlin、Compose、Room、Hilt。[数据库](app/src/main/java/com/aichat/app/data/local/AiChatDatabase.kt)版本 14，[完整备份](app/src/main/java/com/aichat/app/data/local/BackupModels.kt)版本 10，[好友配置包](app/src/main/java/com/aichat/app/data/repository/FriendConfigCodec.kt)版本 4。第二版第 5.6 节已记录 P6 实现，后续规划按源码核对，避免重复建设。
+当前源码为 [Android v0.9.4](app/build.gradle.kts)，最低 API 26、目标 API 36，采用 Kotlin、Compose、Room、Hilt。[数据库](app/src/main/java/com/aichat/app/data/local/AiChatDatabase.kt)版本 14，[完整备份](app/src/main/java/com/aichat/app/data/local/BackupModels.kt)版本 10，[好友配置包](app/src/main/java/com/aichat/app/data/repository/FriendConfigCodec.kt)版本 4。第二版第 5.6 节已记录 P6 实现，后续规划按源码核对，避免重复建设。
 
 | 现有位置 | 建议如何衔接 |
 |---|---|
@@ -115,5 +115,6 @@
 1. ~~先分开模型资源与好友实例。~~ **已实现（v0.9.0，待真机验收）**：新增 `friend_models` 表（[RoleModelBindingEntity.kt](app/src/main/java/com/aichat/app/data/local/RoleModelBindingEntity.kt)）；模型文件经 [RoleModelValidator](app/src/main/java/com/aichat/app/data/rolemodel/RoleModelValidator.kt) 结构校验后复制到 `filesDir/role_models/`；[RoleModelRepository](app/src/main/java/com/aichat/app/data/repository/RoleModelRepository.kt) 维护绑定与引用计数；好友编辑页「3D 形象」和 3D 舞台「导入 VRM / 内置」均可保存，失败保留原绑定；删除好友、恢复内置或替换模型时仅清理无人引用的文件。备份升至 v9（含 ZIP 内 `role_models/` 文件与包内校验），单角色配置包 v4 只导出引用。伙伴仍是同一内置模型的演示实例，不读取其他好友资料。
 2. ~~将全身点击扩展到按角色和部位拾取，区分轻点、抚摸、抓取、镜头和衣柜编辑。动作先在本地响应，按权限决定是否交给 AI。~~ **已实现手势与本地回应（v0.9.1，待真机验收）**：新增 [gesture.js](app/src/main/assets/role/gesture.js) 存放轻点、抚摸、长按和双指缩放的阈值判断；[scene.js](app/src/main/assets/role/scene.js) 按手指保存独立状态，按下时用材质名与蒙皮权重识别头发、脸、手、袖口、身体、腿和背景，累计路径超过 14 CSS 像素进入抚摸，按住 450ms 进入长按，按下与抬起为同一角色同一部位、路径和时长受限才构成轻点；空白拖动旋转视角、双指缩放、双击空白复位，第二根手指、取消、切后台、换模型和 WebGL 丢失时结束手势且不串动作。本地动作已按部位区分（头发、脸、手、袖口、身体），并通过 `window.__roleInteractionQueue` 暂存最近 32 条互动事件。长按目前仅本地回应，不锁定衣物也不产生拉伸；衣柜编辑与真实衣物抓取留给第 3 项，互动事件也尚未传入 `ChatViewModel` 或触发模型请求。
 3. **已完成第一阶段（v0.9.2，待真机验收）**：内置人物的上衣、下装和鞋按材质做单品变体（[wardrobe.js](app/src/main/assets/role/wardrobe.js)、[RoleOutfit.kt](app/src/main/java/com/aichat/app/data/rolemodel/RoleOutfit.kt)），舞台「衣柜」支持即时预览、保存、取消和失败回滚；穿搭键按好友存入 Room v14 的 `friend_models.outfit`，换模型或恢复内置都不清空；完整备份 v10 携带 `outfit`，没有模型引用时也能恢复。导入 VRM 与演示伙伴保留原装。独立蒙皮单品网格、遮挡区域以及破损和修复仍未开始；衣摆明暗变化只影响外观，纹理破口与真实接缝分离分别验收。
-4. **已完成（v0.9.3，待真机验收）**：内置人物上衣袖口的长按抓取、可逆局部拉伸与松手阻尼回弹（[cloth.js](app/src/main/assets/role/cloth.js)、[portrait.js](app/src/main/assets/role/portrait.js)、[scene.js](app/src/main/assets/role/scene.js)）。位移在蒙皮后的顶点着色器里按锚点半径衰减叠加，锚点用命中三角形重心权重与 `SkinnedMesh.getVertexPosition()` 每帧重建；第二指、取消、退后台、换装、换模型和 WebGL 丢失都会释放约束。没有碰撞体、法线更新、破损、修复或 AI 联动；导入模型与演示伙伴不可抓取。
-5. 每步的资产要求、代码入口、异常处理和[验收用例](ROLE-3D-GUIDE.md#delivery)集中维护在开发指南中。第 1～4 项已更新实现记录；第 5～6 项仍为规划，未修改运行逻辑。
+4. **已完成（v0.9.3，待真机验收）**：内置人物上衣袖口的长按抓取、可逆局部拉伸与松手阻尼回弹（[cloth.js](app/src/main/assets/role/cloth.js)、[portrait.js](app/src/main/assets/role/portrait.js)、[scene.js](app/src/main/assets/role/scene.js)）。位移在蒙皮后的顶点着色器里按锚点半径衰减叠加，锚点用命中三角形重心权重与 `SkinnedMesh.getVertexPosition()` 每帧重建；第二指、取消、退后台、换装、换模型和 WebGL 丢失都会释放约束。没有碰撞体、法线更新或 AI 联动；导入模型与演示伙伴不可抓取。破损与修复见下一项。
+5. **已完成首版（v0.9.4，待真机验收）**：拉伸达到 85% 并持续 0.45 秒后，在上衣绑定姿态坐标写入一处沿拉力方向的椭圆破口（[portrait.js](app/src/main/assets/role/portrait.js) 片元着色器 `discard` 并压暗边缘，[scene.js](app/src/main/assets/role/scene.js) 的 `formTear()` 记录中心与轴线）；`pickAt()` 用 `tearContains()` 跳过破口；衣柜「撤销破口」「修复上衣」可恢复。最多 4 处，只在本次试穿保留，换装、换模型或离开舞台即清零；没有持久化损伤、独立裂边、修复动画或音效。
+6. 每步的资产要求、代码入口、异常处理和[验收用例](ROLE-3D-GUIDE.md#delivery)集中维护在开发指南中。第 1～5 项已更新实现记录；第 6 项仍为规划，未修改运行逻辑。

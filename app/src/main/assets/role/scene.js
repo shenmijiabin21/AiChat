@@ -8,7 +8,9 @@ import {
   humanoidRole, materialKind, regionFor,
 } from './gesture.js';
 import {defaultOutfitKey, isCanonicalOutfit} from './wardrobe.js';
-import {clampStretch, stepSpring} from './cloth.js';
+import {
+  TEAR, accumulateStrain, clampStretch, stepSpring, stretchRatio, tearContains, tearReady,
+} from './cloth.js';
 
 const canvas = document.querySelector('canvas');
 const notice = document.querySelector('#notice');
@@ -230,11 +232,43 @@ function grabHandle(mesh, hit) {
   mesh.getVertexPosition(indices[1], vertexB); mesh.localToWorld(vertexB);
   mesh.getVertexPosition(indices[2], vertexC); mesh.localToWorld(vertexC);
   const weights = barycentric(hit.point, vertexA, vertexB, vertexC);
+  // 破口写入绑定姿态坐标：与着色器 varying `shirt`（begin_vertex 的 position）一致。
+  const positions = mesh.geometry.attributes.position;
+  const bind = indices.map(index => new T.Vector3().fromBufferAttribute(positions, index));
+  const bindAnchor = new T.Vector3()
+    .addScaledVector(bind[0], weights[0])
+    .addScaledVector(bind[1], weights[1])
+    .addScaledVector(bind[2], weights[2]);
   const anchor = new T.Vector3();
   const temp = new T.Vector3();
+  /** 把蒙皮后的局部方向换算回绑定姿态方向，作为破口轴线。 */
+  function bindDirection(posed) {
+    if (!mesh.isSkinnedMesh || !mesh.skeleton) return posed.clone();
+    const skinIndex = mesh.geometry.attributes.skinIndex;
+    const skinWeight = mesh.geometry.attributes.skinWeight;
+    if (!skinIndex || !skinWeight) return posed.clone();
+    const acc = new T.Matrix4().makeScale(0, 0, 0);
+    const boneMatrix = new T.Matrix4();
+    for (let v = 0; v < 3; v++) {
+      for (let k = 0; k < 4; k++) {
+        const weight = skinWeight.getComponent(indices[v], k) * weights[v];
+        if (weight <= 0) continue;
+        const bone = Math.round(skinIndex.getComponent(indices[v], k));
+        const node = mesh.skeleton.bones[bone];
+        if (!node) continue;
+        boneMatrix.multiplyMatrices(node.matrixWorld, mesh.skeleton.boneInverses[bone]);
+        for (let e = 0; e < 16; e++) acc.elements[e] += weight * boneMatrix.elements[e];
+      }
+    }
+    // 与蒙皮公式一致：posed = bindMatrixInverse * Σ(boneMatrix) * bindMatrix * bind。
+    acc.premultiply(mesh.bindMatrixInverse).multiply(mesh.bindMatrix);
+    return posed.clone().transformDirection(acc.invert());
+  }
   return {
     mesh,
     uniforms,
+    bindAnchor,
+    bindDirection,
     anchorLocal() {
       anchor.set(0, 0, 0);
       for (let k = 0; k < 3; k++) {
@@ -246,23 +280,53 @@ function grabHandle(mesh, hit) {
   };
 }
 
+function actorOf(node, actors) {
+  while (node) {
+    const actor = actors.find(candidate => candidate.root === node);
+    if (actor) return actor;
+    node = node.parent;
+  }
+  return null;
+}
+
+/** 命中点的衣物绑定姿态坐标（与破口着色器判断的坐标一致）。 */
+function bindPointOfHit(mesh, face, point) {
+  const positions = mesh.geometry.attributes.position;
+  const indices = [face.a, face.b, face.c];
+  mesh.getVertexPosition(indices[0], vertexA); mesh.localToWorld(vertexA);
+  mesh.getVertexPosition(indices[1], vertexB); mesh.localToWorld(vertexB);
+  mesh.getVertexPosition(indices[2], vertexC); mesh.localToWorld(vertexC);
+  const weights = barycentric(point, vertexA, vertexB, vertexC);
+  const bind = new T.Vector3();
+  const vertex = new T.Vector3();
+  for (let k = 0; k < 3; k++) {
+    vertex.fromBufferAttribute(positions, indices[k]);
+    bind.addScaledVector(vertex, weights[k]);
+  }
+  return bind;
+}
+
+/** 命中点是否落在已破损的透明破口内：是则跳过这一层，继续看后面的表面。 */
+function insideTear(hit) {
+  const tears = hit.object?.userData?.tears;
+  if (!tears?.length || !hit.face) return false;
+  const bind = bindPointOfHit(hit.object, hit.face, hit.point);
+  return tears.some(tear => tearContains(tear, bind));
+}
+
 function pickAt(clientX, clientY) {
   if (!sized) return {actor:null, region:'background', side:'center'};
   pointer.set(clientX/viewWidth*2-1, 1-clientY/viewHeight*2);
   ray.setFromCamera(pointer, camera);
   const actors = activeActors();
-  const hit = ray.intersectObjects(actors.map(actor => actor.root), true)[0];
-  if (!hit) return {actor:null, region:'background', side:'center'};
-  let node = hit.object;
-  let actor = null;
-  while (node) {
-    actor = actors.find(candidate => candidate.root === node);
-    if (actor) break;
-    node = node.parent;
+  const hits = ray.intersectObjects(actors.map(actor => actor.root), true);
+  for (const hit of hits) {
+    const actor = actorOf(hit.object, actors);
+    if (!actor || insideTear(hit)) continue;
+    // 保留原始命中信息，长按袖口时用它换算抓取锚点与三角形权重。
+    return {actor, ...regionOf(hit, pointer.x), hit};
   }
-  if (!actor) return {actor:null, region:'background', side:'center'};
-  // 保留原始命中信息，长按袖口时用它换算抓取锚点与三角形权重。
-  return {actor, ...regionOf(hit, pointer.x), hit};
+  return {actor:null, region:'background', side:'center'};
 }
 
 function sameTarget(a, b) {
@@ -298,11 +362,13 @@ function beginGrab(state) {
   cloth = {
     actor: hit.actor,
     mesh: handle.mesh,
+    handle,
     uniforms: handle.uniforms,
     anchorLocal: handle.anchorLocal,
     offset: handle.uniforms.offset.value,
     velocity: new T.Vector3(),
     springing: false,
+    strain: 0,
   };
   grab = {
     pointerId: state.id,
@@ -365,12 +431,60 @@ function updateCloth(dt) {
   // 每帧按当前骨骼姿势重建锚点：角色呼吸、转头、挥手时袖子跟着走，不会被误判成额外拉伸。
   cloth.actor.root.updateMatrixWorld(true);
   cloth.uniforms.anchor.value.copy(cloth.anchorLocal());
-  if (!cloth.springing) return;
+  if (grab && !cloth.springing) {
+    // 只有抓取期间的真实位移才累计破损；自然动作和镜头移动不产生位移。
+    cloth.strain = accumulateStrain(cloth.strain, stretchRatio(cloth.offset), dt);
+    if (tearReady(cloth.strain)) formTear();
+  }
+  if (!cloth || !cloth.springing) return;
   if (stepSpring(cloth.offset, cloth.velocity, dt)) {
     cloth.offset.set(0, 0, 0);
     cloth.velocity.set(0, 0, 0);
     cloth = null;
   }
+}
+
+/** 把上衣网格当前破口同步到材质 uniform 数组（最多 TEAR.MAX 处）。 */
+function syncTearUniforms(mesh) {
+  const uniforms = mesh?.material?.userData?.tear;
+  if (!uniforms) return;
+  const tears = mesh.userData.tears || [];
+  uniforms.count.value = Math.min(tears.length, TEAR.MAX);
+  for (let i = 0; i < TEAR.MAX; i++) {
+    const tear = tears[i];
+    if (!tear) {
+      uniforms.center.value[i].set(0, 0, 0);
+      uniforms.direction.value[i].set(1, 0, 0);
+      uniforms.size.value[i].set(0, 0);
+      uniforms.seed.value[i] = 0;
+      continue;
+    }
+    uniforms.center.value[i].copy(tear.center);
+    uniforms.direction.value[i].copy(tear.direction);
+    uniforms.size.value[i].set(tear.length, tear.width);
+    uniforms.seed.value[i] = tear.seed;
+  }
+}
+
+/** 达到阈值后写入一处沿拉力方向的破口并释放抓取；单次抓取只触发一次。 */
+function formTear() {
+  if (!grab || !cloth) return;
+  const direction = cloth.handle.bindDirection(cloth.offset);
+  if (direction.lengthSq() < 1e-8) return;
+  const tears = cloth.mesh.userData.tears || (cloth.mesh.userData.tears = []);
+  tears.push({
+    center: cloth.handle.bindAnchor.clone(),
+    direction,
+    length: TEAR.LENGTH,
+    width: TEAR.WIDTH,
+    seed: Math.random() * 97,
+  });
+  if (tears.length > TEAR.MAX) tears.shift();
+  syncTearUniforms(cloth.mesh);
+  const state = activePointers.get(grab.pointerId);
+  if (state) state.mode = 'cancelled';
+  releaseGrab(false);
+  hint('袖口破了一道口子', 1800);
 }
 
 // ---- 每根手指独立的手势状态；同一时刻只允许一个抓取/抚摸点 ----
@@ -768,6 +882,23 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
       grab(hit) {
         return topMesh ? grabHandle(topMesh, hit) : null;
       },
+      tearCount() {
+        return topMesh?.userData.tears?.length || 0;
+      },
+      undoLastTear() {
+        const tears = topMesh?.userData.tears;
+        if (!tears?.length) return false;
+        tears.pop();
+        syncTearUniforms(topMesh);
+        return true;
+      },
+      repairTears() {
+        const tears = topMesh?.userData.tears;
+        if (!tears?.length) return false;
+        tears.length = 0;
+        syncTearUniforms(topMesh);
+        return true;
+      },
       react(kind, side = 'default', duration = 1.4) {
         const start = clock();
         action = {kind, side, start, end: duration === Infinity ? Infinity : start + duration};
@@ -891,7 +1022,11 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
 let revision = 0;
 function replace(actor) {
   if (actor === lead) {
-    if (lead?.wardrobe) lead.applyOutfit(currentOutfit);
+    if (lead?.wardrobe) {
+      lead.applyOutfit(currentOutfit);
+      // 首版破口只保留在本次试穿：重新载入内置人物时清除。
+      lead.repairTears?.();
+    }
     return resume();
   }
   cancelAllGestures();
@@ -902,6 +1037,8 @@ function replace(actor) {
   button.hidden = false;
   scene.add(lead.root);
   if (lead.wardrobe) lead.applyOutfit(currentOutfit);
+  // 换模型或重新进入内置人物后不保留上一件衣服的破口。
+  lead.repairTears?.();
   resume();
 }
 window.resetRole = () => {
@@ -960,10 +1097,32 @@ window.showVRM = async (id, url) => {
 // 单品换装：原生端只传规范键；预览、保存和取消都走同一入口，失败时由原生端改回已保存穿搭。
 window.showOutfit = key => {
   if (!isCanonicalOutfit(key)) return 'invalid';
+  const changed = key !== currentOutfit;
   currentOutfit = key;
   if (!lead) return 'ok';
   if (!lead.wardrobe) return 'unsupported';
-  return lead.applyOutfit(key) ? 'ok' : 'unsupported';
+  if (!lead.applyOutfit(key)) return 'unsupported';
+  // 首版破口只保留在本次试穿：换下/换装后清除旧破口。
+  if (changed) lead.repairTears?.();
+  return 'ok';
+};
+
+// 局部破损的撤销与修复：只改当前主角上衣的会话内破口，不写入好友数据。
+window.undoTear = () => {
+  if (!lead?.undoLastTear?.()) {
+    hint('没有可撤销的破口', 1400);
+    return 'none';
+  }
+  hint('已撤销上一次破口', 1400);
+  return 'ok';
+};
+window.repairCloth = () => {
+  if (!lead?.repairTears?.()) {
+    hint('上衣没有破口', 1400);
+    return 'none';
+  }
+  hint('已修复上衣', 1400);
+  return 'ok';
 };
 
 let frame = 0, timer = 0, last = 0, start = 0, count = 0, active = true;

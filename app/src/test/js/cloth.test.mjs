@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {CLOTH, clampStretch, stepSpring} from '../../main/assets/role/cloth.js';
+import {
+  CLOTH, TEAR, clampStretch, stepSpring,
+  stretchRatio, accumulateStrain, tearReady, tearContains,
+} from '../../main/assets/role/cloth.js';
 
 test('未超过上限的位移原样保留，非法输入归零', () => {
   assert.deepEqual(clampStretch({x: .05, y: -.02, z: .01}), {x: .05, y: -.02, z: .01});
@@ -41,4 +44,48 @@ test('大 dt 被切成固定子步，不会发散；非正 dt 不推进', () => 
   assert.equal(stepSpring(frozen, still, 0), false);
   assert.equal(stepSpring(frozen, still, -1), false);
   assert.deepEqual(frozen, {x: .08, y: 0, z: 0});
+});
+
+test('拉伸比例按最大拉伸归一化并限制在 0..1', () => {
+  assert.equal(stretchRatio({x: 0, y: 0, z: 0}), 0);
+  assert.ok(Math.abs(stretchRatio({x: CLOTH.MAX_STRETCH * .5, y: 0, z: 0}) - .5) < 1e-9);
+  assert.equal(stretchRatio({x: 5, y: 0, z: 0}), 1);
+  assert.equal(stretchRatio(null), 0);
+});
+
+test('只有持续超过阈值才累计破损进度，短暂越界会回落', () => {
+  let progress = 0;
+  for (let i = 0; i < 30; i++) progress = accumulateStrain(progress, 1, 1 / 60);
+  assert.ok(Math.abs(progress - .5) < 1e-6);
+  // 阈值以下按一半速度回落，不会被一次瞬时拉动凑够停留时间。
+  progress = accumulateStrain(progress, .5, .1);
+  assert.ok(Math.abs(progress - .475) < 1e-6);
+  // 单帧 dt 上限 0.05 秒。
+  assert.equal(accumulateStrain(0, 1, 5), .05);
+  assert.equal(accumulateStrain(0, 1, 0), 0);
+});
+
+test('进度达到停留时间才触发一处破口', () => {
+  assert.equal(tearReady(TEAR.DWELL - .01), false);
+  assert.equal(tearReady(TEAR.DWELL), true);
+});
+
+test('拾取判定与破口椭圆一致：中心在破口内，两端与侧边在外', () => {
+  const tear = {
+    center: {x: 0, y: 0, z: 0},
+    direction: {x: 1, y: 0, z: 0},
+    length: .2,
+    width: .03,
+  };
+  assert.equal(tearContains(tear, {x: 0, y: 0, z: 0}), true);
+  assert.equal(tearContains(tear, {x: .05, y: .005, z: 0}), true);
+  // 两端收窄：轴线上仍到尖端，偏离轴线或越过端点则不在破口内。
+  assert.equal(tearContains(tear, {x: .099, y: 0, z: 0}), true);
+  assert.equal(tearContains(tear, {x: .09, y: .02, z: 0}), false);
+  assert.equal(tearContains(tear, {x: .1, y: 0, z: 0}), false);
+  assert.equal(tearContains(tear, {x: 0, y: .031, z: 0}), false);
+  assert.equal(tearContains(tear, {x: .2, y: 0, z: 0}), false);
+  // 改方向后只认新轴线。
+  assert.equal(tearContains({...tear, direction: {x: 0, y: 1, z: 0}}, {x: .05, y: 0, z: 0}), false);
+  assert.equal(tearContains({...tear, direction: {x: 0, y: 1, z: 0}}, {x: 0, y: .05, z: 0}), true);
 });
