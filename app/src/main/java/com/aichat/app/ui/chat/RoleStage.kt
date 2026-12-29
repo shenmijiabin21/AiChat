@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.aichat.app.data.rolemodel.RoleOutfit
+import com.aichat.app.domain.role.RoleInteractionEvent
+import com.aichat.app.domain.role.RoleInteractionProtocol
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -43,6 +45,7 @@ internal enum class StageMode { Off, Half, Full }
 
 private const val BASE = "https://appassets.androidplatform.net/role/"
 private const val MAX_BYTES = 32 * 1024 * 1024
+private const val INTERACTION_PATH = "__role/interaction"
 private val assets = setOf(
     "index.html", "scene.js", "gesture.js", "studio.js", "portrait.js", "wardrobe.js", "cloth.js",
     "vendor/three.core.min.js",
@@ -71,11 +74,15 @@ private class StageClient(
     var ready = false
     /** 当前希望场景显示的穿搭键；页面就绪、切换人物后由场景按它应用单品材质。 */
     @Volatile var outfit: String? = null
+    /** 当前页面会话号：页面就绪时由原生下发，互动事件必须携带同一会话号。 */
+    @Volatile var stageSession: String? = null
+    var sessionRevision = 0
     /** 场景当前实际显示的人物：null 表示内置人物。 */
     private var loadedRef: String? = null
 
     var onShown: (String) -> Unit = {}
     var onFailed: (String) -> Unit = {}
+    var onInteraction: (RoleInteractionEvent) -> Unit = {}
 
     // Send physical pixels only after both the native layout and module are ready.
     fun syncSize(web: WebView) {
@@ -116,6 +123,9 @@ private class StageClient(
     fun onReady(web: WebView) {
         ready = true
         syncSize(web)
+        sessionRevision++
+        stageSession = "stage-$sessionRevision"
+        web.evaluateJavascript("window.setStageSession(${jsString(stageSession!!)})", null)
         outfit?.let { key ->
             web.evaluateJavascript("window.showOutfit(${jsString(key)})", null)
         }
@@ -160,7 +170,19 @@ private class StageClient(
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
-        val path = request.url.toString().removePrefix(BASE)
+        val url = request.url
+        val path = url.toString().removePrefix(BASE).substringBefore('?')
+        if (path == INTERACTION_PATH) {
+            // 互动事件：网页用同源 fetch 上报一行紧凑数据；会话不符或格式非法的直接丢弃。
+            val event = RoleInteractionProtocol.parse(url.getQueryParameter("d"))
+            if (event != null && event.stageSession == stageSession) {
+                val callback = onInteraction
+                view.post { callback(event) }
+            }
+            return WebResourceResponse(
+                "text/plain", "UTF-8", 200, "OK", emptyMap(), ByteArrayInputStream(ByteArray(0)),
+            )
+        }
         val result = runCatching {
             when {
                 path == "portrait.vrm" -> WebResourceResponse(
@@ -224,6 +246,10 @@ internal fun RoleStage(
     outfit: String,
     /** 保存单品换装；返回 false 表示未写入，舞台按已保存值回滚预览。 */
     onOutfitSave: suspend (String) -> Boolean,
+    /** 私聊当前好友 id（演示舞台为 null）：原生端据此把主角互动归属到该好友。 */
+    friendId: String?,
+    /** 已通过格式与会话校验的 3D 互动事件；返回是否被接受。 */
+    onRoleInteraction: (String, RoleInteractionEvent) -> Boolean,
     /** 形象导入/保存结果提示（短暂显示）。 */
     notice: String?,
     openModel: (String) -> InputStream?,
@@ -240,6 +266,8 @@ internal fun RoleStage(
     val open by rememberUpdatedState(openModel)
     val shown by rememberUpdatedState(onModelShown)
     val failed by rememberUpdatedState(onModelFailed)
+    val roleFriend by rememberUpdatedState(friendId)
+    val roleInteraction by rememberUpdatedState(onRoleInteraction)
     val client = remember {
         StageClient(
             context.applicationContext,
@@ -251,6 +279,7 @@ internal fun RoleStage(
         ).apply {
             onShown = { ref -> shown(ref) }
             onFailed = { ref -> failed(ref) }
+            onInteraction = { event -> roleFriend?.let { id -> roleInteraction(id, event) } }
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

@@ -47,6 +47,8 @@ import com.aichat.app.domain.role.RoleCapabilityPolicy
 import com.aichat.app.domain.role.RoleContextBuilder
 import com.aichat.app.domain.role.RoleContextBundle
 import com.aichat.app.domain.role.RoleFocus
+import com.aichat.app.domain.role.RoleInteractionEvent
+import com.aichat.app.domain.role.RoleInteractionGate
 import com.aichat.app.domain.voice.SpeechTextSanitizer
 import com.aichat.app.domain.voice.SttProvider
 import com.aichat.app.domain.voice.SttResult
@@ -132,6 +134,8 @@ data class ChatUiState(
     val roleOutfit: String = com.aichat.app.data.rolemodel.RoleOutfit.DEFAULT,
     /** 已复制校验、等待渲染层确认首帧的候选模型；确认后提交绑定，失败或关闭时清理。 */
     val pendingRoleModelRef: String? = null,
+    /** 3D 舞台最近上报的互动近况（仅内存，已校验/去重/冷却；不写库、不触发模型请求）。 */
+    val recentRoleInteractions: List<RoleInteractionEvent> = emptyList(),
 ) {
     /** 当前好友已启用的可用能力（按注册表顺序），用于聊天页快捷入口。 */
     val activeCapabilities: List<com.aichat.app.domain.role.CapabilitySpec>
@@ -737,6 +741,27 @@ class ChatViewModel @Inject constructor(
             modelMessage = "保存穿搭失败，已恢复原穿搭"
         }
         return saved
+    }
+
+    // ---- 3D 舞台互动事件：原生端校验后的内存近况（v0.9.5） ----
+
+    private val roleInteractionGate = RoleInteractionGate()
+
+    /**
+     * 接收 3D 舞台上报的互动事件（来源与会话已由 RoleStage 校验）：
+     * - 只归于当前私聊好友与当前主角实例；演示伙伴、群聊和好友不匹配一律拒绝；
+     * - 按好友 + 会话 + eventId 去重，冷却期内只保留一条；
+     * - 只更新内存近况，不写数据库/长期记忆，也不触发模型请求（费用与长期规则待确认）。
+     */
+    fun onRoleInteraction(friendId: String, event: RoleInteractionEvent): Boolean {
+        if (_state.value.isGroup) return false
+        val friend = _state.value.friend ?: return false
+        if (friend.id != friendId) return false
+        if (!roleInteractionGate.accept(friend.id, event, System.currentTimeMillis())) return false
+        _state.update {
+            it.copy(recentRoleInteractions = (it.recentRoleInteractions + event).takeLast(8))
+        }
+        return true
     }
 
     /** 回复完成后按角色配置自动朗读（autoRead）；群聊只朗读最后一个完成回复的成员。 */

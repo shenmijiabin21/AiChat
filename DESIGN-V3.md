@@ -22,7 +22,7 @@
 
 ## 2. 现有基础与改动边界
 
-当前源码为 [Android v0.9.4](app/build.gradle.kts)，最低 API 26、目标 API 36，采用 Kotlin、Compose、Room、Hilt。[数据库](app/src/main/java/com/aichat/app/data/local/AiChatDatabase.kt)版本 14，[完整备份](app/src/main/java/com/aichat/app/data/local/BackupModels.kt)版本 10，[好友配置包](app/src/main/java/com/aichat/app/data/repository/FriendConfigCodec.kt)版本 4。第二版第 5.6 节已记录 P6 实现，后续规划按源码核对，避免重复建设。
+当前源码为 [Android v0.9.5](app/build.gradle.kts)，最低 API 26、目标 API 36，采用 Kotlin、Compose、Room、Hilt。[数据库](app/src/main/java/com/aichat/app/data/local/AiChatDatabase.kt)版本 14，[完整备份](app/src/main/java/com/aichat/app/data/local/BackupModels.kt)版本 10，[好友配置包](app/src/main/java/com/aichat/app/data/repository/FriendConfigCodec.kt)版本 4。第二版第 5.6 节已记录 P6 实现，后续规划按源码核对，避免重复建设。
 
 | 现有位置 | 建议如何衔接 |
 |---|---|
@@ -117,4 +117,5 @@
 3. **已完成第一阶段（v0.9.2，待真机验收）**：内置人物的上衣、下装和鞋按材质做单品变体（[wardrobe.js](app/src/main/assets/role/wardrobe.js)、[RoleOutfit.kt](app/src/main/java/com/aichat/app/data/rolemodel/RoleOutfit.kt)），舞台「衣柜」支持即时预览、保存、取消和失败回滚；穿搭键按好友存入 Room v14 的 `friend_models.outfit`，换模型或恢复内置都不清空；完整备份 v10 携带 `outfit`，没有模型引用时也能恢复。导入 VRM 与演示伙伴保留原装。独立蒙皮单品网格、遮挡区域以及破损和修复仍未开始；衣摆明暗变化只影响外观，纹理破口与真实接缝分离分别验收。
 4. **已完成（v0.9.3，待真机验收）**：内置人物上衣袖口的长按抓取、可逆局部拉伸与松手阻尼回弹（[cloth.js](app/src/main/assets/role/cloth.js)、[portrait.js](app/src/main/assets/role/portrait.js)、[scene.js](app/src/main/assets/role/scene.js)）。位移在蒙皮后的顶点着色器里按锚点半径衰减叠加，锚点用命中三角形重心权重与 `SkinnedMesh.getVertexPosition()` 每帧重建；第二指、取消、退后台、换装、换模型和 WebGL 丢失都会释放约束。没有碰撞体、法线更新或 AI 联动；导入模型与演示伙伴不可抓取。破损与修复见下一项。
 5. **已完成首版（v0.9.4，待真机验收）**：拉伸达到 85% 并持续 0.45 秒后，在上衣绑定姿态坐标写入一处沿拉力方向的椭圆破口（[portrait.js](app/src/main/assets/role/portrait.js) 片元着色器 `discard` 并压暗边缘，[scene.js](app/src/main/assets/role/scene.js) 的 `formTear()` 记录中心与轴线）；`pickAt()` 用 `tearContains()` 跳过破口；衣柜「撤销破口」「修复上衣」可恢复。最多 4 处，只在本次试穿保留，换装、换模型或离开舞台即清零；没有持久化损伤、独立裂边、修复动画或音效。
-6. 每步的资产要求、代码入口、异常处理和[验收用例](ROLE-3D-GUIDE.md#delivery)集中维护在开发指南中。第 1～5 项已更新实现记录；第 6 项仍为规划，未修改运行逻辑。
+6. **事件通道已完成（v0.9.5，待真机验收）**：网页互动事件通过同源 `fetch('./__role/interaction?d=…')` 上报，由 [RoleStage.kt](app/src/main/java/com/aichat/app/ui/chat/RoleStage.kt) 的 `StageClient` 拦截并校验格式与会话号（页面就绪时下发 `window.setStageSession`）；[RoleInteractionProtocol.kt](app/src/main/java/com/aichat/app/domain/role/RoleInteractionProtocol.kt) 做字段白名单/范围校验与 `RoleInteractionGate`（好友 + 会话 + eventId 去重、4 秒冷却），[ChatViewModel](app/src/main/java/com/aichat/app/ui/chat/ChatViewModel.kt) 只把当前私聊好友的 `lead` 事件记入 `ChatUiState.recentRoleInteractions`（最多 8 条，仅内存）。演示伙伴与群聊被丢弃；不写数据库/长期记忆、不触发模型请求、不计费，离线不影响本地反馈。真实接缝裂边、AI 回应触发及费用/冷却/长期记忆规则仍未开始或待确认。
+7. 每步的资产要求、代码入口、异常处理和[验收用例](ROLE-3D-GUIDE.md#delivery)集中维护在开发指南中。第 1～6 项已更新实现记录；真实接缝裂边与 AI 回应触发仍未开始。

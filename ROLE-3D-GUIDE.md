@@ -28,6 +28,7 @@
 7. 单品换装：舞台顶部「衣柜」打开三槽位面板。选择单品时用 `window.showOutfit('<规范键>')` 即时预览，场景的 `lead.applyOutfit()` 改材质颜色和上衣滚边 uniform；「保存穿搭」调用 `ChatViewModel.saveRoleOutfit()` → `RoleModelRepository.setOutfit()` 写入 `friend_models.outfit`（Room v14），「取消」或写入失败则用已保存键回滚预览。场景在加载、替换内置人物和 `resetRole()` 后都按当前键重新应用；导入模型 `wardrobe` 为 false，返回 `unsupported`。
 8. 袖口拉伸：长按命中 `Tops_` 材质且部位为 `sleeve` 的三角形后进入 `grab` 状态；`grabHandle()` 记录三角形索引与重心权重，`anchorLocal()` 用 `SkinnedMesh.getVertexPosition()` 按当前骨骼姿势重建锚点。`updateGrab()` 把指针射线与初始锚点平面求交，换算到蒙皮后的网格局部空间并用 `clampStretch()` 限制幅度；松手后 `updateCloth()` 用 `stepSpring()` 阻尼回弹到零位移。第二指、取消、退后台、换人、换装或 WebGL 丢失都会结束抓取，取消不补发互动事件。
 9. 局部破口与修复：抓取时 `updateCloth()` 用 `stretchRatio()` / `accumulateStrain()` 累计超过阈值（最大拉伸的 85%，持续 0.45 秒）的时间，`tearReady()` 后 `formTear()` 把绑定姿态中心与经 `bindDirection()` 换算的轴线写入 `topMesh.userData.tears` 并同步到材质 uniform 数组；着色器据此 `discard` 碎片并压暗边缘。`pickAt()` 用 `tearContains()` 跳过破口、命中下层表面。衣柜「撤销破口」「修复上衣」调用 `window.undoTear()` / `window.repairCloth()`。
+10. 互动事件：`emitInteraction()` 组装 `interactionEnded` 事件并同源 fetch 上报；`StageClient` 在 `__role/interaction` 路径解析、校验会话后回调 `RoleStage.onRoleInteraction`，再交给 `ChatViewModel.onRoleInteraction()`。`RoleInteractionGate` 负责好友/实例过滤、去重与 4 秒冷却，只更新 `ChatUiState.recentRoleInteractions`（最多 8 条，仅内存）。
 
 ### 1.2 已知限制与排障
 
@@ -40,6 +41,7 @@
 - 单品换装目前只是内置模型的材质变体：上衣、下装、鞋使用 [wardrobe.js](app/src/main/assets/role/wardrobe.js) 中的颜色与滚边参数，只识别 `Tops_`、`Bottoms_`、`Shoes_` 材质名；没有独立网格、布料遮罩或版型变化。导入的 VRM 与演示伙伴不参与换装（仅在 `modelRef == null && pendingModelRef == null` 时显示「衣柜」）。
 - 袖口拉伸只作用于内置人物主角的上衣（`Tops_` 材质、蒙皮后在袖口骨骼区域命中），是顶点着色器里的局部位移场，不改变网格、纹理或碰撞；位移上限与影响半径在 [cloth.js](app/src/main/assets/role/cloth.js) 中，按模型局部单位计。导入模型和演示伙伴的长按仍保持原来的本地回应。
 - 视觉破口只存在于内置人物主角上衣的当前试穿：最多 4 处（`TEAR.MAX`），不改变网格和 CPU 蒙皮；拾取用纯几何椭圆近似屏幕上的锯齿边缘。破口不写入 Room 或备份，「撤销破口」只移除最后一处，不是完整撤销栈；换装、换模型、重新载入或退出舞台直接清零。
+- 互动事件通道依赖同源 fetch 被 `StageClient` 拦截：改动 CSP 时必须保留 `connect-src 'self'`，改动 `StageClient.shouldInterceptRequest()` 时必须保留 `__role/interaction` 分支，否则事件会被静默丢弃（本地反馈仍正常）。事件只在当前私聊内存中，切换好友、关闭舞台或重建 ViewModel 后清空。
 
 <a id="models"></a>
 ## 2. 开发者如何增加模型
@@ -123,14 +125,14 @@ v0.9.1 已实现第 1、3、4、5 步的基础部分：标准化坐标、初次�
 
 本地立即播放短动作。v0.9.1 的角色实例保存一个当前动作（轻点、抚摸、长按），`pose()` 每帧按动作种类与部位叠加头部、手臂和表情权重，并保留待机呼吸、眨眼和视线跟随；动作结束或取消后平滑回落到待机。轻点头发、脸、手、袖口、身体和背景已有不同反馈；抚摸按部位维持动作，长按在松手后回落。
 
-现有原生端通过 evaluateJavascript 下发命令，网页通过标题报告就绪和加载结果。互动事件尚未传入 [ChatViewModel](app/src/main/java/com/aichat/app/ui/chat/ChatViewModel.kt)。页面把最近 32 条 `interactionEnded` 事件放在 `window.__roleInteractionQueue`（字段如下），供后续通过限定本地来源的 WebMessage 通道发送；当前不会触发模型请求，也没有口型联动。
+现有原生端通过 evaluateJavascript 下发命令，网页通过标题报告就绪和加载结果。v0.9.5 起互动事件通过同源通道上报到原生端（见下）。页面仍把最近 32 条 `interactionEnded` 事件放在 `window.__roleInteractionQueue`（字段如下）用于调试；当前不会触发模型请求，也没有口型联动。
 
 ```json
 {
   "type": "interactionEnded",
   "eventId": "evt-42",
-  "stageSession": "session-7",
-  "actorId": "lead-1",
+  "stageSession": "stage-3",
+  "actorId": "lead",
   "gesture": "stroke",
   "region": "hair",
   "durationMs": 860,
@@ -138,7 +140,9 @@ v0.9.1 已实现第 1、3、4、5 步的基础部分：标准化坐标、初次�
 }
 ```
 
-原生端校验来源、会话版本、可见实例和字段范围，按 eventId 去重。实例到好友的映射由原生端维护。演示伙伴没有好友身份，不应写入主角记忆。角色可根据性格、关系、情绪和历史选择微笑、回应、躲开或停止互动。AI 只能返回支持的动作和表情名称，不能执行任意脚本或直接改写衣柜。默认建议不把每次移动发送给模型，独立请求、费用、冷却和长期记忆规则待确认。断网或超时不阻塞本地反馈。
+**事件通道（v0.9.5 已实现，待真机验收）**：`emitInteraction()` 把事件拼成一行 `eventId|stageSession|actorId|gesture|region|side|durationMs|intensity`，用同源 `fetch('./__role/interaction?d=…')` 上报，由 [RoleStage.kt](app/src/main/java/com/aichat/app/ui/chat/RoleStage.kt) 的 `StageClient.shouldInterceptRequest()` 拦截。页面就绪时原生下发 `window.setStageSession('stage-N')`；会话号不一致、字段不在白名单或超出范围（时长 0–1800000 ms、强度 0–1）的事件直接丢弃。通过校验的事件回到主线程交给 `RoleStage.onRoleInteraction`，再进入 [ChatViewModel](app/src/main/java/com/aichat/app/ui/chat/ChatViewModel.kt) 的 `onRoleInteraction(friendId, event)`：只接受当前私聊好友的 `lead` 事件（演示伙伴 `guest` 与群聊一律拒绝），[RoleInteractionGate](app/src/main/java/com/aichat/app/domain/role/RoleInteractionProtocol.kt) 按「好友 + 会话 + eventId」去重并做 4 秒冷却，最近 8 条只保存在 `ChatUiState.recentRoleInteractions` 内存中。
+
+**仍未实现 / 待确认**：事件不写数据库或长期记忆，也不触发模型请求、不计费；是否/何时用这些事件触发付费 AI 回应、冷却时长与长期记忆规则待确认（见第 6 节）。离线或原生端未接入时 fetch 失败不影响本地反馈。后续 AI 只能返回支持的动作和表情名称，不能执行任意脚本或直接改写衣柜。
 
 <a id="wardrobe"></a>
 ## 4. 从整套切换到自由换衣
@@ -242,9 +246,9 @@ v0.9.1 已实现第 1、3、4、5 步的基础部分：标准化坐标、初次�
 | 3. 单品换装（材质变体已实现 v0.9.2，待真机验收） | 内置基体上衣、下装和鞋的材质变体（见 4.3） | 预览、保存、取消、失败回滚可用；两位好友互不影响，肤色与头发不变。独立蒙皮单品网格、遮挡区域与挥手穿模检查尚未开始 |
 | 4. 拉扯回弹（已实现 v0.9.3，待真机验收） | 内置人物主角一只袖口支持局部抓取与松手（见 5.4） | 角色转头、挥手或镜头移动不额外增加位移。松手恢复，退后台、换装和换模型不残留约束；其它衣物与导入模型不可抓取 |
 | 5. 局部破损与修复（首版已实现 v0.9.4，待真机验收） | 超过阈值出现一处沿拉力方向的视觉破口（见 5.5） | 左右袖与另一实例互不影响；破口处拾取落到下层表面；撤销与修复恢复原样。破口不持久化，无独立裂边与真实纤维 |
-| 6. 真实裂边和 AI 互动 | 接缝可分离，角色按动作和关系选择反馈 | 裂边独立运动，断网仍有本地反馈。重复事件不重复发消息或计费；演示伙伴不写入好友记忆 |
+| 6. 真实裂边和 AI 互动（互动事件通道已实现 v0.9.5，待真机验收） | 事件进入原生校验、去重、冷却后的内存近况；真实接缝裂边与 AI 回应触发未开始 | 演示伙伴与群聊被丢弃，重复事件只接受一次。AI 触发、费用与长期记忆规则待确认；裂边独立运动尚未实现 |
 
-第 2 项已覆盖部位拾取、轻点/抚摸/长按/空白拖动/双指缩放的判别与本地反应；「点选衣物」和衣柜编辑未实现。第 3 项已完成内置人物的材质单品换装（4.3），独立网格单品、遮挡区域和 AI 自主换装未开始。第 4 项已完成内置人物上衣袖口的可逆拉伸与回弹（5.4）。第 5 项已完成首版视觉破口与撤销/修复（5.5），没有持久化损伤、独立裂边或音效。真机验收仍待完成；第 6 项未开始。
+第 2 项已覆盖部位拾取、轻点/抚摸/长按/空白拖动/双指缩放的判别与本地反应；「点选衣物」和衣柜编辑未实现。第 3 项已完成内置人物的材质单品换装（4.3），独立网格单品、遮挡区域和 AI 自主换装未开始。第 4 项已完成内置人物上衣袖口的可逆拉伸与回弹（5.4）。第 5 项已完成首版视觉破口与撤销/修复（5.5），没有持久化损伤、独立裂边或音效。第 6 项已完成互动事件的原生通道、校验、去重与冷却（3.2），真实接缝裂边、AI 回应触发与费用规则未开始。真机验收仍待完成。
 
 每阶段复查 WebGL 丢失与重新进入、前后台、连续替换模型后的内存，以及单人和双人帧耗时。建议沿用小米 15 作为对照机，单人 60 FPS、双人 30 FPS 为性能目标。分别记录冷加载时间、持续帧率、低帧、功耗和发热。现有约 120 FPS 的短时读数不能外推到布料求解场景。
 

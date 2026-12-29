@@ -386,6 +386,8 @@ fun ChatScreen(
                         pendingModelRef = state.pendingRoleModelRef,
                         outfit = state.roleOutfit,
                         onOutfitSave = viewModel::saveRoleOutfit,
+                        friendId = state.friend?.id,
+                        onRoleInteraction = viewModel::onRoleInteraction,
                         notice = notice,
                         openModel = viewModel::openRoleModel,
                         onPickModel = viewModel::stageRoleModel,

@@ -492,7 +492,8 @@ function formTear() {
 const activePointers = new Map();
 let pinch = null;
 let holdTimer = 0, dotTimer = 0, lastBackgroundTap = 0, eventSeq = 0;
-const stageSession = 'session-' + Math.random().toString(36).slice(2, 8);
+// 会话号由原生端在页面就绪时下发；未下发时用随机值，原生端会拒绝这些事件。
+let stageSession = 'session-' + Math.random().toString(36).slice(2, 8);
 
 function reactionFor(gesture, region, side) {
   if (gesture === 'hold') return {kind:'hold', side, duration:Infinity};
@@ -516,7 +517,7 @@ function reactTo(actor, gesture, region, side) {
 }
 
 function emitInteraction(actor, gesture, region, side, durationMs, intensity) {
-  // 原生端尚未接入；先把事件排队，后续通过受限 WebMessage 通道发送并校验来源。
+  // 留在页面队列里便于调试，同时通过同源 fetch 交给原生 StageClient 拦截上报。
   const event = {
     type: 'interactionEnded',
     eventId: 'evt-' + (++eventSeq),
@@ -531,6 +532,13 @@ function emitInteraction(actor, gesture, region, side, durationMs, intensity) {
   const queue = window.__roleInteractionQueue || (window.__roleInteractionQueue = []);
   queue.push(event);
   if (queue.length > 32) queue.shift();
+  const payload = [
+    event.eventId, event.stageSession, event.actorId, event.gesture,
+    event.region, event.side, event.durationMs, event.intensity,
+  ].join('|');
+  // 原生端校验格式与会话后只记入内存近况；请求失败（离线或页面关闭）不影响本地反馈。
+  fetch('./__role/interaction?d=' + encodeURIComponent(payload), {cache:'no-store'})
+    .catch(() => {});
 }
 
 function showTouchDot(x, y, region, strong = false) {
@@ -1197,6 +1205,12 @@ window.stageSize = (width, height) => {
   nativeWidth = width;
   nativeHeight = height;
   resume();
+};
+/** 原生端在页面就绪时下发会话号，互动事件必须携带它才能被接受。 */
+window.setStageSession = id => {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(id)) return false;
+  stageSession = id;
+  return true;
 };
 window.addEventListener('resize', () => {
   if (!nativeWidth || Math.round(nativeWidth / devicePixelRatio) !== viewWidth) resume();
