@@ -414,6 +414,8 @@ P6 先完成单个好友的延续体验。多方案并排比较、完整课程�
 
 ## 11. P12 · 语音、形象与聊天表现
 
+3D 形象的实现进度见[第三版设计](DESIGN-V3.md)。新增人物、触摸、换装和服装物理的具体步骤见[3D 角色开发指南](ROLE-3D-GUIDE.md)。
+
 | 方向 | 现有基础 | 按需扩展与验收 |
 |---|---|---|
 | 语音交流 | [系统语音输入](app/src/main/java/com/aichat/app/data/voice/SystemSttProvider.kt)、[文字朗读](app/src/main/java/com/aichat/app/data/voice/SystemTtsProvider.kt) 和好友专属语音参数 | 逐步支持连续对话、随时打断、字幕和切换键盘。拒绝录音授权、来电或退出时能停止录音及播放 |

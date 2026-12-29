@@ -1,0 +1,12 @@
+VRM1_Constraint_Twist_Sample v1.0.1
+(c) 2022 pixiv Inc.
+Source: https://github.com/pixiv/three-vrm/tree/dev/packages/three-vrm/examples/models
+Git blob: 8ee8717df1af676c4ab89c2344d5bcd907d039f9
+License: https://vrm.dev/licenses/1.0/
+
+The original VRM file is distributed unchanged. Its embedded VRMC_vrm.meta
+permits use by everyone, corporate commercial use, modification and
+redistribution. Antisocial or hate use is prohibited. See the embedded
+metadata and license above for the full terms. AiChat applies materials,
+lighting and pose adjustments at runtime. The application and Three.js
+licenses do not replace this avatar's license.

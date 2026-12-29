@@ -153,6 +153,13 @@ fun ChatScreen(
         }
     }
     val messages = state.displayMessages
+    var stage by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(StageMode.Off)
+    }
+    val showStage = stage != StageMode.Off && !state.isGroup && state.friend != null && !state.invalidThread
+    val immersive = showStage && stage == StageMode.Full
+    val leaveStage: () -> Unit = { stage = if (immersive) StageMode.Half else StageMode.Off }
+    androidx.activity.compose.BackHandler(enabled = showStage) { leaveStage() }
     var showMembers by remember { mutableStateOf(false) }
     var showTopicMenu by remember { mutableStateOf(false) }
     var showNewTopicDialog by remember { mutableStateOf(false) }
@@ -253,9 +260,13 @@ fun ChatScreen(
         inheritGlobal = true,
     ) {
         Column(Modifier.fillMaxSize()) {
-            ChatTopBar(
+            if (!immersive) ChatTopBar(
                 state = state,
-                onBack = onBack,
+                onBack = if (showStage) leaveStage else onBack,
+                onToggleStage = if (state.friend == null || state.invalidThread) null else {
+                    { stage = if (showStage) StageMode.Off else StageMode.Half }
+                },
+                showStage = showStage,
                 onOpenMembers = { showMembers = true },
                 onOpenAppearance = onOpenAppearance,
                 onOpenTopics = { showTopicMenu = true },
@@ -348,9 +359,20 @@ fun ChatScreen(
             // 短私聊保留好友资料，收紧高度以便同时看见第一条回复。
             val showCover = !state.isGroup && messages.size <= 3 && state.friend != null
 
+            if (showStage) {
+                androidx.compose.runtime.key(state.friend?.id) {
+                    RoleStage(
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                            .then(if (immersive) Modifier.statusBarsPadding() else Modifier),
+                        immersive = immersive,
+                        caption = if (immersive) messages.lastOrNull()?.content.orEmpty() else "",
+                        onMode = { stage = it },
+                    )
+                }
+            }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = if (immersive) Modifier.height(0.dp) else Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -570,7 +592,7 @@ fun ChatScreen(
                 state.enabledCapabilities, com.aichat.app.domain.role.CapabilityIds.COMPANION_GREETING,
             )
             val greetingSuggestions = if (canUseGreeting) state.greetingPrompts else emptyList()
-            if ((quickActions.isNotEmpty() || greetingSuggestions.isNotEmpty()) && !state.isGenerating) {
+            if (!immersive && (quickActions.isNotEmpty() || greetingSuggestions.isNotEmpty()) && !state.isGenerating) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -969,6 +991,8 @@ private fun TopicSheetDialog(
 @Composable
 private fun ChatTopBar(
     state: ChatUiState,
+    onToggleStage: (() -> Unit)?,
+    showStage: Boolean,
     onBack: () -> Unit,
     onOpenMembers: () -> Unit,
     onOpenAppearance: () -> Unit,
@@ -1054,6 +1078,15 @@ private fun ChatTopBar(
                 containerColor = glass.surfaceBottom,
             ) {
                 if (!state.isGroup) {
+                    if (onToggleStage != null) {
+                        DropdownMenuItem(
+                            text = { Text(if (showStage) "关闭 3D 角色" else "3D 角色体验") },
+                            onClick = {
+                                menuOpen = false
+                                onToggleStage()
+                            },
+                        )
+                    }
                     // 角色记录面板入口：仅当好友启用了对应能力时显示。
                     val caps = state.enabledCapabilities
                     if (com.aichat.app.domain.role.RoleCapabilityPolicy.canUse(caps, com.aichat.app.domain.role.CapabilityIds.COMPANION_MOOD_JOURNAL) ||
