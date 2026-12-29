@@ -85,7 +85,7 @@ class FriendConfigCodecTest {
         )
         val withProfile = FriendConfigExport.fromEntity(entity).copy(profile = profile)
         val json = FriendConfigCodec.encode(withProfile)
-        assert(json.contains("\"schemaVersion\": 3"))
+        assert(json.contains("\"schemaVersion\": 4"))
         assert(!json.contains("apiKey", ignoreCase = true))
         val decoded = FriendConfigCodec.decode(json)
         assertNotNull(decoded)
@@ -93,8 +93,18 @@ class FriendConfigCodecTest {
     }
 
     @Test
-    fun `config schema version 4 is rejected as too new`() {
-        val raw = """{"schemaVersion":4,"name":"未来好友"}"""
+    fun `role model ref round trips without bundling assets`() {
+        val withModel = FriendConfigExport.fromEntity(entity).copy(roleModelRef = "role_models/a.vrm")
+        val json = FriendConfigCodec.encode(withModel)
+        val decoded = FriendConfigCodec.decode(json)
+        assertNotNull(decoded)
+        assertEquals("role_models/a.vrm", decoded!!.roleModelRef)
+        assert(!json.contains("installed"))
+    }
+
+    @Test
+    fun `config schema version 5 is rejected as too new`() {
+        val raw = """{"schemaVersion":5,"name":"未来好友"}"""
         assertNull(FriendConfigCodec.decode(raw))
     }
 }

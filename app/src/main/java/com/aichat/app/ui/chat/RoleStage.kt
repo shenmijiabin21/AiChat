@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,11 +42,27 @@ private val assets = setOf(
     "vendor/loaders/GLTFLoader.js", "vendor/utils/BufferGeometryUtils.js",
 )
 
-// Only the picker can change this reference. No JS bridge, file:// access or network fallback.
-private class StageClient(private val context: Context, private val onCrash: () -> Unit) : WebViewClient() {
-    @Volatile var selection: Uri? = null
-    var revision = 0
+/**
+ * 本地页面资源白名单客户端：
+ * - 角色脚本与内置人物只从 assets 提供；
+ * - bound.vrm / candidate.vrm 仅通过原生回调按已登记的引用打开，
+ *   网页拿不到任意文件路径，也没有 JS bridge、file:// 或网络回退。
+ */
+private class StageClient(
+    private val context: Context,
+    private val openModel: (String) -> InputStream?,
+    private val onCrash: () -> Unit,
+) : WebViewClient() {
+    @Volatile var boundRef: String? = null
+    @Volatile var candidateRef: String? = null
+    var boundRevision = 0
+    var candidateRevision = 0
     var ready = false
+    /** 场景当前实际显示的人物：null 表示内置人物。 */
+    private var loadedRef: String? = null
+
+    var onShown: (String) -> Unit = {}
+    var onFailed: (String) -> Unit = {}
 
     // Send physical pixels only after both the native layout and module are ready.
     fun syncSize(web: WebView) {
@@ -55,10 +70,68 @@ private class StageClient(private val context: Context, private val onCrash: () 
         web.evaluateJavascript("window.stageSize(${web.width},${web.height})", null)
     }
 
-    fun preview(web: WebView?, uri: Uri?) {
-        selection = uri
-        revision++
-        if (ready && uri != null) web?.evaluateJavascript("window.previewVRM($revision)", null)
+    /** 初始加载、提交绑定或恢复内置时，驱动场景切换到目标引用。 */
+    fun applyBound(web: WebView?, ref: String?) {
+        boundRef = ref
+        if (!ready || ref == loadedRef) return
+        if (ref == null) {
+            loadedRef = null
+            web?.evaluateJavascript("window.resetRole?.()", null)
+        } else {
+            loadedRef = ref
+            boundRevision++
+            web?.evaluateJavascript("window.showVRM('b${boundRevision}','./bound.vrm')", null)
+        }
+    }
+
+    /** 候选模型已在原生端复制并通过结构校验，交给渲染层加载；首帧成功后才由原生提交绑定。 */
+    fun applyCandidate(web: WebView?, ref: String?) {
+        if (ref == candidateRef) return
+        candidateRef = ref
+        if (ref == null || !ready) return
+        candidateRevision++
+        web?.evaluateJavascript("window.showVRM('c${candidateRevision}','./candidate.vrm')", null)
+    }
+
+    fun onReady(web: WebView) {
+        ready = true
+        syncSize(web)
+        val candidate = candidateRef
+        if (candidate != null) {
+            candidateRevision++
+            web.evaluateJavascript("window.showVRM('c${candidateRevision}','./candidate.vrm')", null)
+            return
+        }
+        val bound = boundRef
+        if (bound != null && loadedRef != bound) {
+            loadedRef = bound
+            boundRevision++
+            web.evaluateJavascript("window.showVRM('b${boundRevision}','./bound.vrm')", null)
+        }
+    }
+
+    /** 解析页面通过标题回传的加载结果（shown-/failed- + 请求编号）。 */
+    fun onTitle(title: String, web: WebView?) {
+        val revision = title.substringAfterLast('-').toIntOrNull() ?: return
+        if (revision != candidateRevision) return
+        val ref = candidateRef ?: return
+        when {
+            title.startsWith("shown-c") -> {
+                loadedRef = ref
+                onShown(ref)
+            }
+            title.startsWith("failed-c") -> {
+                candidateRef = null
+                onFailed(ref)
+                // 候选失败时场景仍保留原人物；若原绑定模型尚未显示则补加载。
+                val bound = boundRef
+                if (bound != null && loadedRef != bound) {
+                    loadedRef = bound
+                    boundRevision++
+                    web?.evaluateJavascript("window.showVRM('b${boundRevision}','./bound.vrm')", null)
+                }
+            }
+        }
     }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
@@ -74,9 +147,13 @@ private class StageClient(private val context: Context, private val onCrash: () 
                     if (path == "index.html") "text/html" else "text/javascript",
                     "UTF-8", context.assets.open("role/$path"),
                 )
-                path == "selected.vrm" -> {
-                    val stream = context.contentResolver.openInputStream(checkNotNull(selection))
-                    WebResourceResponse("application/octet-stream", null, LimitedStream(checkNotNull(stream)))
+                path == "bound.vrm" -> {
+                    val stream = boundRef?.let(openModel) ?: error("no bound model")
+                    WebResourceResponse("application/octet-stream", null, LimitedStream(stream))
+                }
+                path == "candidate.vrm" -> {
+                    val stream = candidateRef?.let(openModel) ?: error("no candidate model")
+                    WebResourceResponse("application/octet-stream", null, LimitedStream(stream))
                 }
                 else -> null
             }
@@ -114,23 +191,49 @@ internal fun RoleStage(
     modifier: Modifier,
     immersive: Boolean,
     caption: String,
+    /** 好友已绑定且文件有效的模型引用；null = 内置默认人物。 */
+    modelRef: String?,
+    /** 好友原绑定的文件已缺失（场景回退内置人物并提示）。 */
+    modelMissing: Boolean,
+    /** 已导入、等待渲染层确认的候选模型引用。 */
+    pendingModelRef: String?,
+    /** 形象导入/保存结果提示（短暂显示）。 */
+    notice: String?,
+    openModel: (String) -> InputStream?,
+    onPickModel: (Uri) -> Unit,
+    onModelShown: (String) -> Unit,
+    onModelFailed: (String) -> Unit,
+    onResetModel: () -> Unit,
     onMode: (StageMode) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var selected by rememberSaveable { mutableStateOf<Uri?>(null) }
     var browser by remember { mutableStateOf<WebView?>(null) }
     val close by rememberUpdatedState(onMode)
+    val open by rememberUpdatedState(openModel)
+    val shown by rememberUpdatedState(onModelShown)
+    val failed by rememberUpdatedState(onModelFailed)
     val client = remember {
-        StageClient(context.applicationContext) {
-            Toast.makeText(context, "3D 渲染已停止，已返回聊天", Toast.LENGTH_SHORT).show()
-            close(StageMode.Off)
-        }.apply { selection = selected }
+        StageClient(
+            context.applicationContext,
+            openModel = { ref -> open(ref) },
+            onCrash = {
+                Toast.makeText(context, "3D 渲染已停止，已返回聊天", Toast.LENGTH_SHORT).show()
+                close(StageMode.Off)
+            },
+        ).apply {
+            onShown = { ref -> shown(ref) }
+            onFailed = { ref -> failed(ref) }
+        }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri?.scheme == "content") {
-            client.preview(browser, uri)
-        }
+        if (uri?.scheme == "content") onPickModel(uri)
+    }
+    LaunchedEffect(modelRef) {
+        client.applyBound(browser, modelRef)
+    }
+    LaunchedEffect(pendingModelRef) {
+        client.applyCandidate(browser, pendingModelRef)
     }
     DisposableEffect(lifecycle, browser) {
         val web = browser
@@ -153,15 +256,25 @@ internal fun RoleStage(
     Column(modifier.background(Color(0xFFEEE9F6))) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("导入 VRM", color = ink) }
-            TextButton(onClick = {
-                selected = null
-                client.preview(browser, null)
-                browser?.evaluateJavascript("window.resetRole?.()", null)
-            }) { Text("内置", color = ink) }
+            TextButton(onClick = { onResetModel() }) { Text("内置", color = ink) }
             TextButton(onClick = { onMode(if (immersive) StageMode.Half else StageMode.Full) }) {
                 Text(if (immersive) "半屏" else "全屏", color = ink)
             }
             TextButton(onClick = { onMode(StageMode.Off) }) { Text("关闭", color = ink) }
+        }
+        if (modelMissing) {
+            Text(
+                "原绑定的 3D 人物文件已缺失，已回退内置人物；可重新导入",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                color = Color(0xFF9B4A5E),
+            )
+        }
+        if (!notice.isNullOrBlank()) {
+            Text(
+                notice,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                color = ink,
+            )
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
@@ -181,14 +294,10 @@ internal fun RoleStage(
                         webViewClient = client
                         webChromeClient = object : WebChromeClient() {
                             override fun onReceivedTitle(view: WebView, title: String?) {
-                                when (title) {
-                                    "stage-ready" -> {
-                                        client.ready = true
-                                        client.syncSize(view)
-                                        client.preview(view, client.selection)
-                                    }
-                                    // Keep the previous URI across recreation if a replacement fails.
-                                    "loaded-${client.revision}" -> selected = client.selection
+                                when {
+                                    title == "stage-ready" -> client.onReady(view)
+                                    title != null && (title.startsWith("shown-") || title.startsWith("failed-")) ->
+                                        client.onTitle(title, view)
                                 }
                             }
                         }

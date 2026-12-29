@@ -74,6 +74,8 @@ class BackupRepository @Inject constructor(
     private val todoDao: com.aichat.app.data.local.TodoDao = com.aichat.app.data.local.RoleDataDaoStubs.todoDao(),
     private val reminderDao: com.aichat.app.data.local.ReminderDao = com.aichat.app.data.local.RoleDataDaoStubs.reminderDao(),
     private val planItemDao: com.aichat.app.data.local.PlanItemDao = com.aichat.app.data.local.RoleDataDaoStubs.planItemDao(),
+    private val friendModelDao: com.aichat.app.data.local.FriendModelDao = com.aichat.app.data.local.FriendModelDaoStub,
+    private val roleModelStore: com.aichat.app.data.rolemodel.RoleModelFileStore? = null,
 ) {
     private val json = Json {
         prettyPrint = true
@@ -153,14 +155,28 @@ class BackupRepository @Inject constructor(
             return@withContext BackupResult.Failure("备份数据格式无法解析：${e.message ?: "未知错误"}")
         }
         val media = LinkedHashMap<String, ByteArray>()
+        var rejectedModels = 0
         entries.forEach { (name, content) ->
             if (!name.startsWith(MEDIA_PREFIX)) return@forEach
             val path = name.removePrefix(MEDIA_PREFIX)
-            if (BackupValidator.isSafeMediaPath(path)) media[path] = content
+            if (!BackupValidator.isSafeMediaPath(path)) return@forEach
+            if (com.aichat.app.data.rolemodel.RoleModelRefs.isRef(path)) {
+                // 人物文件先做结构校验，损坏或超限的包内文件直接拒绝，不写入私有目录。
+                if (content.size > com.aichat.app.data.rolemodel.RoleModelValidator.MAX_BYTES ||
+                    com.aichat.app.data.rolemodel.RoleModelValidator.validate(content) !is com.aichat.app.data.rolemodel.RoleModelCheck.Valid
+                ) {
+                    rejectedModels++
+                    return@forEach
+                }
+            }
+            media[path] = content
         }
         when (val v = BackupValidator.validate(file)) {
             is BackupValidation.Invalid -> BackupResult.Failure(v.message)
-            is BackupValidation.Valid -> applyImport(v.file, media, v.warnings)
+            is BackupValidation.Valid -> applyImport(
+                v.file, media,
+                v.warnings + if (rejectedModels > 0) listOf("跳过 $rejectedModels 个无效的 3D 人物文件") else emptyList(),
+            )
         }
     }
 
@@ -327,6 +343,11 @@ class BackupRepository @Inject constructor(
                 firedAt = it.firedAt, sourceMessageId = it.sourceMessageId,
             )
         }
+        val friendModels = friendModelDao.listAll().map {
+            com.aichat.app.data.local.BackupFriendModel(
+                friendId = it.friendId, modelRef = it.modelRef, updatedAt = it.updatedAt,
+            )
+        }
         return BackupFile(
             exportedAt = System.currentTimeMillis(),
             friends = friends,
@@ -348,6 +369,7 @@ class BackupRepository @Inject constructor(
             todoItems = todoItems,
             reminders = reminders,
             plans = plans,
+            friendModels = friendModels,
         )
     }
 
@@ -366,6 +388,14 @@ class BackupRepository @Inject constructor(
                 paths += a.filePath
             }
         }
+        // 3D 人物文件（仅当绑定属于随包导出的好友）。
+        val friendIds = file.friends.map { it.id }.toSet()
+        file.friendModels.forEach { m ->
+            val ref = m.modelRef
+            if (m.friendId in friendIds && com.aichat.app.data.rolemodel.RoleModelRefs.isRef(ref)) {
+                paths += ref!!
+            }
+        }
         val store = mediaStore ?: return emptyList()
         return paths.filter { store.read(it) != null }
     }
@@ -378,7 +408,12 @@ class BackupRepository @Inject constructor(
         warnings: List<String>,
     ): BackupResult = try {
         val stats = tx.run { importInTransaction(file, media) }
-        BackupResult.Success(stats.copy(mediaFiles = media.size, warnings = warnings))
+        BackupResult.Success(
+            stats.copy(
+                mediaFiles = media.size,
+                warnings = warnings + stats.warnings,
+            )
+        )
     } catch (e: Exception) {
         BackupResult.Failure("导入失败，已回滚全部更改：${e.message ?: "未知错误"}")
     }
@@ -397,6 +432,7 @@ class BackupRepository @Inject constructor(
                     }
                 }
             }
+            // v9 的人物文件：无媒体存储时仍可依赖本地已有文件；下面绑定恢复时用 roleModelStore 检查存在性。
             val friendIds = file.friends.map { it.id }.toSet()
             val threadIds = file.threads.map { it.id }.toSet()
             var overwritten = 0
@@ -702,6 +738,24 @@ class BackupRepository @Inject constructor(
                     }
                 )
             }
+            // 3D 模型绑定（v9）：只还原合法且文件可用（随包带回或本地已存在）的引用；
+            // 缺失/不合法的引用跳过并保留原有绑定，不覆盖好友其他资料。
+            val validModels = file.friendModels.filter { it.friendId in friendIds && com.aichat.app.data.rolemodel.RoleModelRefs.isRef(it.modelRef) }
+            val restoredModels = validModels.filter { binding ->
+                val ref = binding.modelRef!!
+                ref in media || roleModelStore?.exists(ref) == true
+            }
+            if (restoredModels.isNotEmpty()) {
+                friendModelDao.upsertAll(
+                    restoredModels.map {
+                        com.aichat.app.data.local.FriendModelEntity(
+                            friendId = it.friendId, modelRef = it.modelRef,
+                            updatedAt = if (it.updatedAt > 0) it.updatedAt else System.currentTimeMillis(),
+                        )
+                    }
+                )
+            }
+            val skippedModels = validModels.size - restoredModels.size
 
             BackupStats(
                 friends = file.friends.size,
@@ -721,8 +775,14 @@ class BackupRepository @Inject constructor(
                 todos = validTodos.size,
                 reminders = validReminders.size,
                 mediaFiles = mediaCount,
+                models = restoredModels.size,
                 skippedStaleStreaming = skippedStale,
                 overwritten = overwritten,
+                warnings = if (skippedModels > 0) {
+                    listOf("跳过 $skippedModels 个缺失文件的 3D 模型绑定，相关好友继续使用内置人物")
+                } else {
+                    emptyList()
+                },
             )
         } catch (e: Exception) {
             // 数据库事务回滚后，清理本次已写入的媒体文件，避免残留。

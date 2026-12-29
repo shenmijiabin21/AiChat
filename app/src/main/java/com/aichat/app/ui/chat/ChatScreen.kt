@@ -158,7 +158,14 @@ fun ChatScreen(
     }
     val showStage = stage != StageMode.Off && !state.isGroup && state.friend != null && !state.invalidThread
     val immersive = showStage && stage == StageMode.Full
-    val leaveStage: () -> Unit = { stage = if (immersive) StageMode.Half else StageMode.Off }
+    val leaveStage: () -> Unit = {
+        if (immersive) {
+            stage = StageMode.Half
+        } else {
+            viewModel.discardPendingRoleModel()
+            stage = StageMode.Off
+        }
+    }
     androidx.activity.compose.BackHandler(enabled = showStage) { leaveStage() }
     var showMembers by remember { mutableStateOf(false) }
     var showTopicMenu by remember { mutableStateOf(false) }
@@ -264,7 +271,14 @@ fun ChatScreen(
                 state = state,
                 onBack = if (showStage) leaveStage else onBack,
                 onToggleStage = if (state.friend == null || state.invalidThread) null else {
-                    { stage = if (showStage) StageMode.Off else StageMode.Half }
+                    {
+                        if (showStage) {
+                            viewModel.discardPendingRoleModel()
+                            stage = StageMode.Off
+                        } else {
+                            stage = StageMode.Half
+                        }
+                    }
                 },
                 showStage = showStage,
                 onOpenMembers = { showMembers = true },
@@ -361,12 +375,25 @@ fun ChatScreen(
 
             if (showStage) {
                 androidx.compose.runtime.key(state.friend?.id) {
+                    val notice by viewModel.roleModelNotice.collectAsState()
                     RoleStage(
                         modifier = Modifier.weight(1f).fillMaxWidth()
                             .then(if (immersive) Modifier.statusBarsPadding() else Modifier),
                         immersive = immersive,
                         caption = if (immersive) messages.lastOrNull()?.content.orEmpty() else "",
-                        onMode = { stage = it },
+                        modelRef = state.roleModelRef,
+                        modelMissing = state.roleModelMissing,
+                        pendingModelRef = state.pendingRoleModelRef,
+                        notice = notice,
+                        openModel = viewModel::openRoleModel,
+                        onPickModel = viewModel::stageRoleModel,
+                        onModelShown = viewModel::confirmRoleModel,
+                        onModelFailed = viewModel::rejectRoleModel,
+                        onResetModel = viewModel::resetRoleModel,
+                        onMode = { mode ->
+                            if (mode == StageMode.Off) viewModel.discardPendingRoleModel()
+                            stage = mode
+                        },
                     )
                 }
             }

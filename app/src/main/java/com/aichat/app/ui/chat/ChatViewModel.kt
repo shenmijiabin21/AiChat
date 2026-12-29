@@ -125,6 +125,11 @@ data class ChatUiState(
     val excludedReferenceIds: Set<String> = emptySet(),
     /** 本轮快捷入口指定的继续事项类型/目标（发送后清空）。 */
     val currentFocus: RoleFocus? = null,
+    /** 当前好友 3D 形象：有效本地模型引用（null = 内置人物）；[roleModelMissing] 表示原绑定文件缺失。 */
+    val roleModelRef: String? = null,
+    val roleModelMissing: Boolean = false,
+    /** 已复制校验、等待渲染层确认首帧的候选模型；确认后提交绑定，失败或关闭时清理。 */
+    val pendingRoleModelRef: String? = null,
 ) {
     /** 当前好友已启用的可用能力（按注册表顺序），用于聊天页快捷入口。 */
     val activeCapabilities: List<com.aichat.app.domain.role.CapabilitySpec>
@@ -187,6 +192,7 @@ class ChatViewModel @Inject constructor(
     private val studyRepository: com.aichat.app.data.repository.StudyRepository,
     private val lifeRepository: com.aichat.app.data.repository.LifeRepository,
     private val planRepository: com.aichat.app.data.repository.PlanRepository,
+    private val roleModelRepository: com.aichat.app.data.repository.RoleModelRepository,
 ) : ViewModel() {
 
     private val entryArg: String = savedStateHandle.get<String>("threadId").orEmpty()
@@ -257,6 +263,11 @@ class ChatViewModel @Inject constructor(
                 launch {
                     runCatching { companionRepository.greetingPrompts(friend.id).prompts }
                         .onSuccess { prompts -> _state.update { it.copy(greetingPrompts = prompts) } }
+                }
+                launch {
+                    roleModelRepository.observeStatus(friend.id).collect { status ->
+                        _state.update { it.copy(roleModelRef = status.ref, roleModelMissing = status.missing) }
+                    }
                 }
             }
             if (isGroup) {
@@ -630,6 +641,74 @@ class ChatViewModel @Inject constructor(
         ttsProvider.stop()
         _state.update { it.copy(isSpeaking = false) }
     }
+
+    // ---- 好友 3D 形象（多模型与好友绑定） ----
+
+    private val _roleModelNotice = MutableStateFlow<String?>(null)
+    val roleModelNotice: StateFlow<String?> = _roleModelNotice.asStateFlow()
+    private var modelMessage: String?
+        get() = _roleModelNotice.value
+        set(value) { _roleModelNotice.value = value }
+
+    /** 导入候选模型：仅复制并做结构校验，场景确认首帧后才提交为好友绑定。 */
+    fun stageRoleModel(uri: Uri) {
+        if (_state.value.friend == null) return
+        modelMessage = null
+        viewModelScope.launch {
+            when (val result = roleModelRepository.stageFromUri(uri)) {
+                is com.aichat.app.data.repository.RoleModelImport.Bound -> {
+                    val previous = _state.value.pendingRoleModelRef
+                    _state.update { it.copy(pendingRoleModelRef = result.ref) }
+                    if (previous != null && previous != result.ref) roleModelRepository.discardIfUnreferenced(previous)
+                }
+                is com.aichat.app.data.repository.RoleModelImport.Failed -> {
+                    modelMessage = result.message
+                }
+            }
+        }
+    }
+
+    /** 场景已成功显示候选模型：提交绑定并清理待定状态。 */
+    fun confirmRoleModel(ref: String) {
+        val friendId = _state.value.friend?.id ?: return
+        if (_state.value.pendingRoleModelRef != ref) return
+        modelMessage = null
+        viewModelScope.launch {
+            val committed = runCatching { roleModelRepository.commitStaged(friendId, ref) }.getOrDefault(false)
+            _state.update { if (it.pendingRoleModelRef == ref) it.copy(pendingRoleModelRef = null) else it }
+            if (committed) {
+                modelMessage = "已保存为该好友的 3D 形象"
+            } else {
+                modelMessage = "保存形象失败，已保留原形象"
+                roleModelRepository.discardIfUnreferenced(ref)
+            }
+        }
+    }
+
+    /** 场景无法显示候选模型：保留原绑定，清理候选文件。 */
+    fun rejectRoleModel(ref: String) {
+        if (_state.value.pendingRoleModelRef != ref) return
+        _state.update { it.copy(pendingRoleModelRef = null) }
+        viewModelScope.launch { roleModelRepository.discardIfUnreferenced(ref) }
+    }
+
+    /** 关闭舞台：未提交的候选模型文件清理。 */
+    fun discardPendingRoleModel() {
+        val ref = _state.value.pendingRoleModelRef ?: return
+        _state.update { it.copy(pendingRoleModelRef = null) }
+        viewModelScope.launch { runCatching { roleModelRepository.discardIfUnreferenced(ref) } }
+    }
+
+    /** 恢复当前好友的内置默认形象。 */
+    fun resetRoleModel() {
+        val friendId = _state.value.friend?.id ?: return
+        modelMessage = null
+        discardPendingRoleModel()
+        viewModelScope.launch { roleModelRepository.reset(friendId) }
+    }
+
+    /** 供 3D 舞台按白名单流式读取模型文件（已绑定或候选）。 */
+    fun openRoleModel(ref: String?): java.io.InputStream? = roleModelRepository.openStream(ref)
 
     /** 回复完成后按角色配置自动朗读（autoRead）；群聊只朗读最后一个完成回复的成员。 */
     private fun maybeAutoSpeak(message: Message) {
@@ -1625,6 +1704,10 @@ class ChatViewModel @Inject constructor(
         sttProvider.release()
         // 未发送的图片草稿随页面销毁清理，避免占用私有目录。
         _state.value.pendingAttachments.forEach { attachmentStore.delete(it.filePath) }
+        // 未提交的候选 3D 模型文件随页面销毁清理。
+        _state.value.pendingRoleModelRef?.let { ref ->
+            appScope.launch { runCatching { roleModelRepository.discardIfUnreferenced(ref) } }
+        }
         super.onCleared()
     }
 

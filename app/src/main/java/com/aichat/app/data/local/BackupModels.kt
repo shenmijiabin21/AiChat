@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
  * 恢复只还原数据库记录，不重新排程提醒、不重放卡片动作、不触发模型请求。
  * v7 增加：好友扩展角色资料（RoleProfile），旧备份缺少该字段时按空白资料处理。
  * v8 增加：重要事件的发生时间、结果、跟进状态与追问时间；规划方案（PlanItem）。
+ * v9 增加：好友 3D 模型绑定（FriendModelBinding）；ZIP 备份可选附带 role_models 文件。
  */
 @Serializable
 data class BackupFile(
@@ -36,11 +37,19 @@ data class BackupFile(
     val todoItems: List<BackupTodoItem> = emptyList(),
     val reminders: List<BackupReminder> = emptyList(),
     val plans: List<BackupPlan> = emptyList(),
+    val friendModels: List<BackupFriendModel> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 8
+        const val SCHEMA_VERSION = 9
     }
 }
+
+@Serializable
+data class BackupFriendModel(
+    val friendId: String,
+    val modelRef: String? = null,
+    val updatedAt: Long = 0,
+)
 
 @Serializable
 data class BackupPlan(
@@ -358,6 +367,7 @@ data class BackupStats(
     val todos: Int = 0,
     val reminders: Int = 0,
     val mediaFiles: Int = 0,
+    val models: Int = 0,
     val skippedStaleStreaming: Int = 0,
     val overwritten: Int = 0,
     val warnings: List<String> = emptyList(),

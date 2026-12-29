@@ -27,6 +27,7 @@ class AppFilesBackupMediaStore @Inject constructor(
             AvatarRefs.isImageRef(path) -> File(context.filesDir, AvatarRefs.DIR)
             BackgroundRefs.isImageRef(path) -> File(context.filesDir, BackgroundRefs.DIR)
             AttachmentRefs.isAttachmentRef(path) -> File(context.filesDir, AttachmentRefs.DIR)
+            com.aichat.app.data.rolemodel.RoleModelRefs.isRef(path) -> File(context.filesDir, com.aichat.app.data.rolemodel.RoleModelRefs.DIR)
             else -> return null
         }
         val name = path.substringAfter('/')

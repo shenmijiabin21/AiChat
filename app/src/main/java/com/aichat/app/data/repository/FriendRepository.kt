@@ -39,6 +39,8 @@ class FriendRepository @Inject constructor(
     private val todoDao: com.aichat.app.data.local.TodoDao = com.aichat.app.data.local.RoleDataDaoStubs.todoDao(),
     private val reminderDao: com.aichat.app.data.local.ReminderDao = com.aichat.app.data.local.RoleDataDaoStubs.reminderDao(),
     private val planItemDao: com.aichat.app.data.local.PlanItemDao = com.aichat.app.data.local.RoleDataDaoStubs.planItemDao(),
+    private val friendModelDao: com.aichat.app.data.local.FriendModelDao = com.aichat.app.data.local.FriendModelDaoStub,
+    private val roleModelStore: com.aichat.app.data.rolemodel.RoleModelFileStore? = null,
 ) {
     val friends: Flow<List<Friend>> = friendDao.observeAll().map { list -> list.map { it.toDomain() } }
 
@@ -187,6 +189,14 @@ class FriendRepository @Inject constructor(
         if (sourceCapabilities != null) {
             capabilityRepository?.save(saved.id, sourceCapabilities)
         }
+        // 3D 模型绑定一并复制：共用同一模型文件，删除任一方时按引用计数保留。
+        runCatching {
+            friendModelDao.findById(sourceId)?.let { binding ->
+                if (com.aichat.app.data.rolemodel.RoleModelRefs.isRef(binding.modelRef)) {
+                    friendModelDao.upsert(binding.copy(friendId = saved.id, updatedAt = now))
+                }
+            }
+        }
         return saved
     }
 
@@ -217,6 +227,9 @@ class FriendRepository @Inject constructor(
         val enabled = capabilityRepository?.enabledFor(id)
         val dto = FriendConfigExport.fromEntity(friend).copy(
             capabilities = enabled?.toList()?.sorted(),
+            roleModelRef = friendModelDao.findById(id)?.modelRef?.takeIf {
+                com.aichat.app.data.rolemodel.RoleModelRefs.isRef(it)
+            },
         )
         return FriendConfigCodec.encode(dto)
     }
@@ -257,6 +270,15 @@ class FriendRepository @Inject constructor(
             profileJson = dto.profile?.takeUnless { it.isBlank }?.let { RoleProfileCodec.encode(it) },
         )
         val saved = save(entity)
+        // 3D 形象引用只在当前设备已有同引用的合法文件时沿用，否则保持内置（导入素材不随配置包分发）。
+        val ref = dto.roleModelRef
+        if (com.aichat.app.data.rolemodel.RoleModelRefs.isRef(ref) && roleModelStore?.exists(ref) == true) {
+            friendModelDao.upsert(
+                com.aichat.app.data.local.FriendModelEntity(
+                    friendId = saved.id, modelRef = ref, updatedAt = now,
+                )
+            )
+        }
         if (dto.capabilities != null) {
             capabilityRepository?.save(saved.id, dto.capabilities.toSet())
         } else if (dto.templateId != null) {
@@ -289,6 +311,9 @@ class FriendRepository @Inject constructor(
     suspend fun delete(id: String) {
         val friend = friendDao.findById(id) ?: return
         val sharedAvatar = friend.avatar
+        val sharedModelRef = friendModelDao.findById(friend.id)?.modelRef?.takeIf {
+            com.aichat.app.data.rolemodel.RoleModelRefs.isRef(it)
+        }
         tx.run {
             // 同一好友若存在多条私聊线程（历史数据），一并清理，避免孤儿消息。
             threadDao.listAll().filter { it.friendId == friend.id && it.type == "PRIVATE" }.forEach { thread ->
@@ -309,10 +334,16 @@ class FriendRepository @Inject constructor(
             planItemDao.deleteByFriend(friend.id)
             // 从所有群聊中移除该好友，避免群里残留已删除的成员。
             groupMemberDao.deleteByFriend(friend.id)
+            friendModelDao.delete(friend.id)
             friendDao.delete(friend.id)
         }
         val stillReferenced = friendDao.listAll().any { it.avatar == sharedAvatar } ||
             runCatching { settingsStore?.settingsSnapshot()?.userAvatar == sharedAvatar }.getOrDefault(false)
         if (!stillReferenced) avatarStore.delete(sharedAvatar)
+        val modelRef = sharedModelRef
+        if (modelRef != null) {
+            val stillUsed = friendModelDao.listAll().any { it.modelRef == modelRef }
+            if (!stillUsed) roleModelStore?.delete(modelRef)
+        }
     }
 }

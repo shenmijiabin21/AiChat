@@ -305,5 +305,19 @@ object Migrations {
         }
     }
 
-    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+    /**
+     * 13（v0.9.0 / P7）：3D 角色模型与好友绑定表。
+     * 只新增表，不改动既有好友/会话/消息；没有记录的好友继续使用内置默认人物。
+     */
+    val MIGRATION_12_13 = object : Migration(12, 13) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `friend_models` (`friendId` TEXT NOT NULL, `modelRef` TEXT, " +
+                    "`updatedAt` INTEGER NOT NULL, PRIMARY KEY(`friendId`))"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_friend_models_modelRef` ON `friend_models` (`modelRef`)")
+        }
+    }
+
+    val all: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
 }

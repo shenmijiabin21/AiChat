@@ -162,6 +162,16 @@ data class FriendEditUiState(
     val trialOpen: Boolean = false,
     /** 保存按钮进行中。 */
     val saving: Boolean = false,
+    /** 3D 形象：已保存的有效本地模型引用（null = 内置默认人物）。 */
+    val roleModelRef: String? = null,
+    /** 原绑定的模型文件缺失（编辑页提示重新选择）。 */
+    val roleModelMissing: Boolean = false,
+    /** 本次新选择、尚未保存的候选模型引用（保存时提交，取消/离开时清理）。 */
+    val pendingRoleModelRef: String? = null,
+    val roleModelImporting: Boolean = false,
+    val roleModelError: String? = null,
+    /** 用户选择了内置人物，保存时清除绑定。 */
+    val roleModelReset: Boolean = false,
 ) {
     val hasImageAvatar: Boolean get() = AvatarRefs.isImageRef(avatar)
 
@@ -226,6 +236,8 @@ class FriendEditViewModel @Inject constructor(
     private val avatarStore: AvatarStore,
     private val chatRepository: ChatRepository,
     private val userPreferences: SettingsStore,
+    private val roleModelRepository: com.aichat.app.data.repository.RoleModelRepository,
+    @com.aichat.app.di.ApplicationScope private val cleanupScope: kotlinx.coroutines.CoroutineScope,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val friendId: String? = savedStateHandle.get<String>("id")?.takeIf { it.isNotBlank() && it != "null" }
@@ -303,6 +315,14 @@ class FriendEditViewModel @Inject constructor(
                         greetingPrompts = greetingPrompts,
                         expandedGroups = setOf(RoleProfileField.OCCUPATION.group),
                     )
+                }
+                viewModelScope.launch {
+                    roleModelRepository.observeStatus(friendId).collect { status ->
+                        _state.update { current ->
+                            if (current.pendingRoleModelRef != null || current.roleModelReset) current
+                            else current.copy(roleModelRef = status.ref, roleModelMissing = status.missing)
+                        }
+                    }
                 }
             }
         }
@@ -823,6 +843,56 @@ class FriendEditViewModel @Inject constructor(
     /** 恢复为文字头像。 */
     fun removeImageAvatar() = _state.update { it.copy(avatar = "🙂") }
 
+    // ---- 3D 形象（多模型与好友绑定） ----
+
+    /** 选择本地 VRM：先复制并做结构校验，作为待保存候选；保存时才提交绑定。 */
+    fun onRoleModelPicked(uri: Uri) {
+        viewModelScope.launch {
+            _state.update { it.copy(roleModelImporting = true, roleModelError = null) }
+            when (val result = roleModelRepository.stageFromUri(uri)) {
+                is com.aichat.app.data.repository.RoleModelImport.Bound -> {
+                    val previous = _state.value.pendingRoleModelRef
+                    _state.update {
+                        it.copy(
+                            pendingRoleModelRef = result.ref,
+                            roleModelReset = false,
+                            roleModelMissing = false,
+                            roleModelImporting = false,
+                            roleModelError = null,
+                        )
+                    }
+                    if (previous != null && previous != result.ref) roleModelRepository.discardIfUnreferenced(previous)
+                }
+                is com.aichat.app.data.repository.RoleModelImport.Failed ->
+                    _state.update { it.copy(roleModelImporting = false, roleModelError = result.message) }
+            }
+        }
+    }
+
+    /** 恢复内置默认人物（保存时清除绑定）。 */
+    fun onRoleModelReset() {
+        val pending = _state.value.pendingRoleModelRef
+        if (pending != null) {
+            viewModelScope.launch { roleModelRepository.discardIfUnreferenced(pending) }
+        }
+        _state.update {
+            it.copy(
+                pendingRoleModelRef = null,
+                roleModelReset = true,
+                roleModelRef = null,
+                roleModelMissing = false,
+                roleModelError = null,
+            )
+        }
+    }
+
+    /** 放弃当前候选（回到已保存状态）。 */
+    fun onRoleModelCancelPending() {
+        val pending = _state.value.pendingRoleModelRef ?: return
+        viewModelScope.launch { roleModelRepository.discardIfUnreferenced(pending) }
+        _state.update { it.copy(pendingRoleModelRef = null) }
+    }
+
     fun save() {
         val s = _state.value
         if (s.name.isBlank()) {
@@ -887,6 +957,18 @@ class FriendEditViewModel @Inject constructor(
                         CapabilityIds.COMPANION_GREETING,
                         RoleConfigCodec.encodeGreeting(com.aichat.app.domain.model.GreetingPrompts(s.greetingPrompts)),
                     )
+                    // 3D 形象：先提交新候选或清除绑定；均按引用计数清理不再使用的旧文件。
+                    when {
+                        s.pendingRoleModelRef != null -> {
+                            val committed = roleModelRepository.commitStaged(saved.id, s.pendingRoleModelRef)
+                            if (!committed) {
+                                roleModelRepository.discardIfUnreferenced(s.pendingRoleModelRef)
+                                _state.update { it.copy(pendingRoleModelRef = null, roleModelError = "保存形象失败，已保留原形象") }
+                            }
+                        }
+                        s.roleModelReset -> roleModelRepository.reset(saved.id)
+                    }
+                    // 未换模型时，新建好友的人设保存前已写入的临时绑定沿用；编辑页仅在有改动时覆盖。
                 }
             }.onSuccess {
                 // 旧图片头像已不再被引用时删除，避免残留文件。
@@ -922,6 +1004,10 @@ class FriendEditViewModel @Inject constructor(
     override fun onCleared() {
         aiJob?.cancel()
         trialJob?.cancel()
+        // 未保存的候选模型文件随页面销毁清理（已保存绑定的文件保留）；应用级作用域不随页面取消。
+        _state.value.pendingRoleModelRef?.let { ref ->
+            cleanupScope.launch { runCatching { roleModelRepository.discardIfUnreferenced(ref) } }
+        }
         super.onCleared()
     }
 

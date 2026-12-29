@@ -9,19 +9,20 @@
 
 | 目的 | 现在的操作 | 生效范围 |
 |---|---|---|
-| 体验新人物 | 打开好友私聊 → 右上角「更多」→「3D 角色体验」→「导入 VRM」→ 选择本地 .vrm 文件 | 预览替换当前主角。取消选择保留原状。点击「内置」恢复默认模型 |
+| 体验新人物（仅预览） | 打开好友私聊 → 右上角「更多」→「3D 角色体验」→「导入 VRM」→ 选择本地 .vrm 文件 | 复制并校验后作为候选显示在场景中；渲染层确认首帧成功才保存为当前好友的 3D 形象，失败保留原形象。点击「内置」恢复默认模型 |
+| 给好友固定不同外观 | 好友编辑页的「3D 形象」→ 选择 VRM / 恢复内置，保存资料后生效；或在 3D 舞台导入（首帧成功即保存） | 每个好友独立绑定一个本地 VRM（`friends` 外的 `friend_models` 表），切换会话和重启后分别恢复；未绑定或文件缺失时回退内置人物 |
 | 查看全身和动作 | 在半屏点「全屏」，滑动手指改变注视方向，轻点人物观察微笑和挥手 | 点击角色才挥手。滑动视线是场景共用的输入 |
 | 增加第二个人物 | 点击「加入伙伴」，再点「返回单人」退出 | 按需加载同一内置 VRM 的第二个实例，发色、衣服配色、挥手侧不同。没有邀请真实好友，也没有创建群聊 |
-| 给每个好友固定不同外观 | 当前没有保存入口。见第 2.3 节 | 目前没有写入好友资料。组件重建时可尝试恢复本次选择，关闭角色后不能依赖该选择 |
 | 增加一件可换、可拉扯的衣服 | 当前导入入口接收完整人物，服装包需按第 4、5 节另做 | 原模型自带衣服随骨骼运动，尚无单件装备、抓取、破损和修复功能 |
 
 ### 1.1 代码调用顺序
 
 1. [ChatScreen.kt](app/src/main/java/com/aichat/app/ui/chat/ChatScreen.kt) 的 `ChatTopBar` 切换 `StageMode`。私聊用好友 ID 隔离 `RoleStage` 的组合状态。群聊不显示此入口。
-2. [RoleStage.kt](app/src/main/java/com/aichat/app/ui/chat/RoleStage.kt) 加载本地 [index.html](app/src/main/assets/role/index.html)。`StageClient.shouldInterceptRequest()` 按白名单返回资源。收到 `stage-ready` 后，`syncSize()` 将原生像素尺寸传给 `window.stageSize()`。这个信号表示脚本就绪，不能当作人物加载成功。
-3. 默认走 [scene.js](app/src/main/assets/role/scene.js) 的 `useDefault() → readActor(true) → portrait.vrm`。导入走 `OpenDocument → StageClient.preview() → window.previewVRM(id) → readActor() → selected.vrm`。后者由原生端读取用户选中的 content URI，网页拿不到任意文件路径。
-4. `checkModel() → GLTFLoader.parseAsync() → VRMLoaderPlugin → VRMUtils.rotateVRM0() → 骨骼检查 → 包围盒居中和缩放 → replace()`。导入成功才回传 `loaded-<revision>`。连续选择时丢弃过期加载结果并释放资源。失败保留上一成功模型。
-5. `resume() → layout() → draw() → actor.pose() → vrm.update(dt) → renderer.render()`。主角由 `lead` 持有，`portrait` 用于恢复默认，`guest` 由伙伴按钮延迟创建。[studio.js](app/src/main/assets/role/studio.js) 负责房间，[portrait.js](app/src/main/assets/role/portrait.js) 负责内置人物材质和接触阴影。
+2. [ChatViewModel](app/src/main/java/com/aichat/app/ui/chat/ChatViewModel.kt) 通过 [RoleModelRepository](app/src/main/java/com/aichat/app/data/repository/RoleModelRepository.kt) 观察当前好友的 `RoleModelStatus`（有效引用 / 文件缺失回退）。舞台的 `modelRef` 为已绑定引用，`pendingModelRef` 为已复制校验但尚未提交的候选。
+3. [RoleStage.kt](app/src/main/java/com/aichat/app/ui/chat/RoleStage.kt) 加载本地 [index.html](app/src/main/assets/role/index.html)。`StageClient.shouldInterceptRequest()` 按白名单返回资源；`bound.vrm` / `candidate.vrm` 只通过 `openModel` 回调读取已登记引用，网页拿不到任意文件路径。收到 `stage-ready` 后，`syncSize()` 将原生像素尺寸传给 `window.stageSize()`。消费或编辑页路径为：`pick → RoleModelStore.saveFromUri()`（[RoleModelValidator](app/src/main/java/com/aichat/app/data/rolemodel/RoleModelValidator.kt) 结构校验）→ 写入 `filesDir/role_models/<uuid>.vrm`。
+4. 默认走 [scene.js](app/src/main/assets/role/scene.js) 的 `useDefault() → readActor(true) → portrait.vrm`。已绑定模型走 `window.showVRM('b<rev>','./bound.vrm')`，候选模型走 `window.showVRM('c<rev>','./candidate.vrm')`；成功回传标题 `shown-<id>` 后由原生 `confirmRoleModel()` 提交绑定，失败回传 `failed-<id>` 保留原绑定并清理候选文件。
+5. `checkModel() → GLTFLoader.parseAsync() → VRMLoaderPlugin → VRMUtils.rotateVRM0() → 骨骼检查 → 包围盒居中和缩放 → replace()`。连续选择时丢弃过期加载结果并释放资源；提交绑定按引用计数清理旧文件（克隆好友共用同一引用时保留）。
+6. `resume() → layout() → draw() → actor.pose() → vrm.update(dt) → renderer.render()`。主角由 `lead` 持有，`portrait` 用于恢复默认，`guest` 由伙伴按钮延迟创建。[studio.js](app/src/main/assets/role/studio.js) 负责房间，[portrait.js](app/src/main/assets/role/portrait.js) 负责内置人物材质和接触阴影。
 
 ### 1.2 已知限制与排障
 
@@ -68,13 +69,15 @@
 }
 ```
 
-### 2.3 按好友长期保存
+### 2.3 按好友长期保存（v0.9.0 已实现）
 
-建议从[好友编辑](app/src/main/java/com/aichat/app/ui/contacts/FriendEditScreen.kt)进入形象选择。好友 ID 关联模型 ID、版本、当前套装和单品参数。模型二进制放应用私有资源目录，Room 只存索引和绑定。导入后若仅保存临时 URI，重启或原文件被移动后可能失效。可在用户确认应用并核实授权后复制到私有目录，或保留持久读取权限并支持重新定位。
+从[好友编辑](app/src/main/java/com/aichat/app/ui/contacts/FriendEditScreen.kt)的「3D 形象」进入形象选择；也可在私聊 3D 舞台「导入 VRM」。好友 ID 关联模型引用（`friend_models.modelRef`，指向 `filesDir/role_models/<uuid>.vrm`），Room 只存索引与绑定，模型二进制复制到应用私有目录而不是保留临时 URI。当前每个好友只绑定一人和一个模型，版本、套装和单品参数仍留给第 4 节的衣柜设计。
 
-- 装载优先级建议为本次临时预览、好友已保存的模型、默认内置人物。缺文件时提示重新选择，不覆盖已有绑定。
+- 装载优先级：本次待提交候选、好友已保存的模型、默认内置人物。原绑定文件缺失时舞台回退内置并提示重新导入，不覆盖已有绑定；启动时 `RoleModelRepository.observeStatus` 也按同一规则回退。
+- 导入流程：`OpenDocument → RoleModelStore.saveFromUri()` 读取上限 33,554,433 字节并在写入前用 [RoleModelValidator](app/src/main/java/com/aichat/app/data/rolemodel/RoleModelValidator.kt) 检查 GLB 2 容器、VRM 扩展、单缓冲区内嵌贴图；场景 `shown-<id>` 首帧成功后才由 `confirmRoleModel()` 写入绑定，失败或取消清理候选文件。好友编辑页的候选在保存资料时提交，离开页面时清理。
+- 文件按引用计数清理：删除好友、恢复内置、替换绑定、克隆好友（共用引用，不复制文件）均在事务外检查 `friend_models` 是否仍引用同一文件。
 - [FriendEntity](app/src/main/java/com/aichat/app/data/local/FriendEntity.kt) 的 `model` 已表示对话模型，不能复用作 3D 文件 ID。形象与头像、人格、聊天模型分别管理。
-- 新增持久化前同步设计 [Room 迁移](app/src/main/java/com/aichat/app/data/local/AiChatDatabase.kt)、[完整备份](app/src/main/java/com/aichat/app/data/local/BackupModels.kt)和[好友配置包](app/src/main/java/com/aichat/app/data/repository/FriendConfigCodec.kt)。默认导出引用，能否附带素材取决于用户选择与分发授权。删除好友或缓存时检查其他好友引用。
+- 兼容：Room v13（`MIGRATION_12_13` 只建 `friend_models` 表与 `modelRef` 索引）；完整备份 v9 导出 `friendModels` 并在 ZIP 中携带仍存在的 `role_models/` 文件，导入时校验包内模型、跳过缺失文件并提示；单角色配置包 v4 只导出引用，导入时仅当本机已有该引用文件才沿用。
 
 <a id="gesture"></a>
 ## 3. 从轻点挥手扩展到自由触摸和互动
@@ -185,7 +188,7 @@
 
 | 顺序 | 首个可交付结果 | 如何判断通过 |
 |---|---|---|
-| 1. 多模型与好友绑定 | 两名好友各选择不同模型，支持恢复默认 | 切换会话和重启后分别恢复。损坏、超限、缺贴图、权限失效、快速连选时保留上一个有效绑定 |
+| 1. 多模型与好友绑定（已实现 v0.9.0，待真机验收） | 两名好友各选择不同模型，支持恢复默认 | 切换会话和重启后分别恢复。损坏、超限、缺贴图、权限失效、快速连选时保留上一个有效绑定 |
 | 2. 部位和手势 | 头发、手、袖口及背景能分别响应 | 半屏、全屏、双人、旋转、键盘改变高度后仍命中正确目标。拖动不误挥手，跨角色和中途取消不串动作 |
 | 3. 单品换装 | 同一基体适配两件上衣 | 预览、确认、取消、失败回滚可用。挥手无明显穿模，不影响另一位好友的衣物、肤色与发型 |
 | 4. 拉扯回弹 | 一只袖口支持局部抓取与松手 | 角色转头、挥手或镜头移动不额外增加损伤。松手恢复，退后台和换装不残留约束 |

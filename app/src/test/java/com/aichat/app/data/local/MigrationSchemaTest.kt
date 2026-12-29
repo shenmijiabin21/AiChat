@@ -286,4 +286,29 @@ class MigrationSchemaTest {
         val source = migrationsSource()
         assertTrue(source.substringAfter("val all").contains("MIGRATION_11_12"))
     }
+
+    @Test
+    fun `migration 12 to 13 creates friend models table only`() {
+        val v12Tables = tables(schema(12))
+        val v13Tables = tables(schema(13))
+        val migration = migrationsSource().substringAfter("MIGRATION_12_13").substringBefore("val all")
+
+        val newTables = v13Tables.keys - v12Tables.keys
+        assertEquals(setOf("friend_models"), newTables)
+        val table = v13Tables.getValue("friend_models")
+        table.columns.forEach { col ->
+            assertTrue("friend_models migration missing column `$col`", migration.contains("`$col`"))
+        }
+        assertTrue(migration.contains("CREATE TABLE IF NOT EXISTS `friend_models`"))
+        assertTrue(migration.contains("index_friend_models_modelRef"))
+        assertFalse(migration.contains("DROP TABLE", ignoreCase = true))
+        assertFalse(migration.contains("DELETE FROM", ignoreCase = true))
+        assertFalse(migration.contains("ALTER TABLE", ignoreCase = true))
+    }
+
+    @Test
+    fun `migration 12 to 13 is registered in all`() {
+        val source = migrationsSource()
+        assertTrue(source.substringAfter("val all").contains("MIGRATION_12_13"))
+    }
 }

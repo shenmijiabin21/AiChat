@@ -25,8 +25,9 @@ import androidx.room.TypeConverters
         StudyAttemptEntity::class,
         TodoItemEntity::class,
         ReminderEntity::class,
+        FriendModelEntity::class,
     ],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 @TypeConverters(Converter::class)
@@ -49,4 +50,5 @@ abstract class AiChatDatabase : RoomDatabase() {
     abstract fun studyDao(): StudyDao
     abstract fun todoDao(): TodoDao
     abstract fun reminderDao(): ReminderDao
+    abstract fun friendModelDao(): FriendModelDao
 }

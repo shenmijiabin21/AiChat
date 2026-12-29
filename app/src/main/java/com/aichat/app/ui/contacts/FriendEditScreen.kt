@@ -80,6 +80,9 @@ fun FriendEditScreen(
     val pickImageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) viewModel.onImagePicked(uri) }
+    val pickRoleModelLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri?.scheme == "content") viewModel.onRoleModelPicked(uri) }
 
     val style = LocalGlassStyle.current
     val title = when {
@@ -223,6 +226,57 @@ fun FriendEditScreen(
                             onDiscard = viewModel::discardAiSuggestion,
                         )
                     }
+                }
+            }
+
+            // 3D 形象：每个好友可独立绑定本地 VRM；未选择时使用内置人物。
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glass(RoundedCornerShape(20.dp), elevation = 3.dp)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("3D 形象", style = MaterialTheme.typography.titleMedium, color = style.textPrimary)
+                    Text(
+                        when {
+                            state.pendingRoleModelRef != null -> "已选择新形象，保存资料后生效；取消选择可恢复原形象。"
+                            state.roleModelRef != null -> "已绑定本地 VRM 人物；未选择模型或文件缺失时使用内置人物。"
+                            state.roleModelMissing -> "原绑定的 3D 人物文件已缺失，将回退为内置人物；可重新选择。"
+                            else -> "未绑定本地模型，使用内置默认人物。旧好友不配置模型也可继续聊天。"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = style.textSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { pickRoleModelLauncher.launch(arrayOf("*/*")) },
+                            enabled = !state.roleModelImporting,
+                        ) {
+                            if (state.roleModelImporting) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text(if (state.roleModelRef != null || state.pendingRoleModelRef != null) "更换 VRM" else "选择 VRM")
+                            }
+                        }
+                        if (state.pendingRoleModelRef != null) {
+                            TextButton(onClick = viewModel::onRoleModelCancelPending) { Text("取消选择") }
+                        }
+                        if (state.pendingRoleModelRef == null && !state.roleModelReset &&
+                            (state.roleModelRef != null || state.roleModelMissing)
+                        ) {
+                            TextButton(onClick = viewModel::onRoleModelReset) { Text("恢复内置") }
+                        }
+                    }
+                    state.roleModelError?.let { message ->
+                        Text(message, style = MaterialTheme.typography.labelSmall, color = style.danger)
+                    }
+                    Text(
+                        "仅支持单文件、贴图内嵌的 .vrm（最大 32 MiB）。导入只解析数据，不执行模型内脚本。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = style.textSecondary,
+                    )
                 }
             }
 

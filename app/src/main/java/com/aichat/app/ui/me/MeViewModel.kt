@@ -108,6 +108,7 @@ class MeViewModel @Inject constructor(
         val s = result.stats
         val base = "导入完成：好友 ${s.friends}、会话 ${s.threads}、消息 ${s.messages}、记忆 ${s.memories}、渠道 ${s.providers}" +
             (if (s.mediaFiles > 0) "、媒体 ${s.mediaFiles} 个" else "") +
+            (if (s.models > 0) "、3D 形象 ${s.models} 个" else "") +
             "。渠道 API Key 需要重新填写。"
         val warn = if (s.warnings.isEmpty()) "" else " 提示：${s.warnings.joinToString("；")}。"
         return base + warn

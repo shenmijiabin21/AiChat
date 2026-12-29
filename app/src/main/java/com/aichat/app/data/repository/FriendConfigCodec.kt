@@ -36,6 +36,8 @@ data class FriendConfigExport(
     val capabilities: List<String>? = null,
     /** 角色扩展资料（v0.7.0 / schemaVersion 3）；旧配置包为 null。 */
     val profile: RoleProfile? = null,
+    /** 3D 形象引用（schemaVersion 4）：仅导出引用名，素材本身不随配置包分发；旧配置包为 null。 */
+    val roleModelRef: String? = null,
 ) {
     companion object {
         fun fromEntity(entity: FriendEntity): FriendConfigExport = FriendConfigExport(
@@ -79,5 +81,5 @@ object FriendConfigCodec {
         json.decodeFromString<FriendConfigExport>(raw)
     }.getOrNull()?.takeIf { it.schemaVersion <= CURRENT_SCHEMA_VERSION && it.name.isNotBlank() }
 
-    internal const val CURRENT_SCHEMA_VERSION = 3
+    internal const val CURRENT_SCHEMA_VERSION = 4
 }

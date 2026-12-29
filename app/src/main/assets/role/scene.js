@@ -133,8 +133,8 @@ function checkModel(data) {
       json.images?.some(i => i.uri != null || !Number.isInteger(i.bufferView))) throw Error('resource');
 }
 
-async function readActor(builtin = false, companion = false) {
-  const response = await fetch(builtin ? './portrait.vrm' : './selected.vrm', {cache:'no-store'});
+async function readActor(builtin = false, companion = false, url = builtin ? './portrait.vrm' : './bound.vrm') {
+  const response = await fetch(url, {cache:'no-store'});
   if (!response.ok) throw Error('read');
   const data = await response.arrayBuffer();
   checkModel(data);
@@ -229,22 +229,29 @@ async function useDefault() {
     hint('人物加载失败，点「内置」重试 · ' + error.message, 0);
   }
 }
-window.previewVRM = async id => {
-  if (!renderer || renderer.getContext().isContextLost()) return hint('导入 VRM 需要可用的 WebGL 2');
+
+// 原生端请求的具名模型加载：成功替换主角并回传 shown-<id>，失败保留原模型并回传 failed-<id>。
+window.showVRM = async (id, url) => {
+  if (!renderer || renderer.getContext().isContextLost()) {
+    document.title = 'failed-' + id;
+    return hint('需要可用的 WebGL 2');
+  }
   const request = ++revision;
-  hint('正在读取本地人物…', 0);
+  hint('正在加载人物…', 0);
   try {
-    const actor = await readActor();
+    const actor = await readActor(false, false, url);
     if (request !== revision) {
       VRMUtils.deepDispose(actor.root);
       return;
     }
     replace(actor);
-    document.title = 'loaded-' + id;
-    hint('已载入 · 仅本次预览');
+    document.title = 'shown-' + id;
+    hint('轻点打招呼 · 滑动让视线跟随', 2000);
   } catch (e) {
     if (request !== revision) return;
-    hint(e.message === 'size' ? '预览文件不能超过 32 MiB' : '无法载入，请选择贴图内嵌的 .vrm 文件');
+    console.error('Role model', e);
+    hint(e.message === 'size' ? '人物文件不能超过 32 MiB' : '无法载入该 VRM 文件，已保留原形象');
+    document.title = 'failed-' + id;
   }
 };
 

@@ -124,6 +124,13 @@ object AppModule {
     fun provideReminderDao(db: AiChatDatabase): com.aichat.app.data.local.ReminderDao = db.reminderDao()
 
     @Provides
+    fun provideFriendModelDao(db: AiChatDatabase): com.aichat.app.data.local.FriendModelDao = db.friendModelDao()
+
+    @Provides
+    @Singleton
+    fun provideRoleModelFileStore(store: com.aichat.app.data.rolemodel.RoleModelStore): com.aichat.app.data.rolemodel.RoleModelFileStore = store
+
+    @Provides
     @Singleton
     fun provideReminderScheduler(
         scheduler: com.aichat.app.data.reminder.AndroidReminderScheduler,
@@ -213,10 +220,51 @@ object AppModule {
         todoDao: com.aichat.app.data.local.TodoDao,
         reminderDao: com.aichat.app.data.local.ReminderDao,
         planItemDao: com.aichat.app.data.local.PlanItemDao,
+        friendModelDao: com.aichat.app.data.local.FriendModelDao,
+        roleModelStore: com.aichat.app.data.rolemodel.RoleModelFileStore,
     ): com.aichat.app.data.repository.FriendRepository =
         com.aichat.app.data.repository.FriendRepository(
             friendDao, threadDao, messageDao, memoryDao, avatarStore, groupMemberDao, tx, settingsStore,
             capabilityRepository, capabilityDao, messageCardDao, cardActionReceiptDao,
             moodEntryDao, importantEventDao, studyDao, todoDao, reminderDao, planItemDao = planItemDao,
+            friendModelDao = friendModelDao, roleModelStore = roleModelStore,
+        )
+
+    @Provides
+    fun provideBackupRepository(
+        friendDao: FriendDao,
+        threadDao: ThreadDao,
+        messageDao: MessageDao,
+        providerDao: ProviderDao,
+        memoryDao: MemoryDao,
+        groupMemberDao: com.aichat.app.data.local.GroupMemberDao,
+        modelConfigDao: com.aichat.app.data.local.ModelConfigDao,
+        favoriteDao: com.aichat.app.data.local.FavoriteDao,
+        tx: com.aichat.app.data.local.TransactionRunner,
+        settingsStore: com.aichat.app.data.datastore.SettingsStore,
+        mediaStore: com.aichat.app.data.repository.BackupMediaStore,
+        avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker,
+        attachmentDao: com.aichat.app.data.local.AttachmentDao,
+        attachmentChecker: com.aichat.app.data.attachment.AttachmentFileChecker,
+        capabilityDao: com.aichat.app.data.local.FriendCapabilityDao,
+        cardDao: com.aichat.app.data.local.MessageCardDao,
+        receiptDao: com.aichat.app.data.local.CardActionReceiptDao,
+        moodEntryDao: com.aichat.app.data.local.MoodEntryDao,
+        importantEventDao: com.aichat.app.data.local.ImportantEventDao,
+        studyDao: com.aichat.app.data.local.StudyDao,
+        todoDao: com.aichat.app.data.local.TodoDao,
+        reminderDao: com.aichat.app.data.local.ReminderDao,
+        planItemDao: com.aichat.app.data.local.PlanItemDao,
+        friendModelDao: com.aichat.app.data.local.FriendModelDao,
+        roleModelStore: com.aichat.app.data.rolemodel.RoleModelFileStore,
+    ): com.aichat.app.data.repository.BackupRepository =
+        com.aichat.app.data.repository.BackupRepository(
+            friendDao, threadDao, messageDao, providerDao, memoryDao, groupMemberDao, modelConfigDao,
+            favoriteDao, tx, settingsStore = settingsStore, mediaStore = mediaStore,
+            avatarChecker = avatarChecker, attachmentDao = attachmentDao, attachmentChecker = attachmentChecker,
+            capabilityDao = capabilityDao, cardDao = cardDao, receiptDao = receiptDao,
+            moodEntryDao = moodEntryDao, importantEventDao = importantEventDao, studyDao = studyDao,
+            todoDao = todoDao, reminderDao = reminderDao, planItemDao = planItemDao,
+            friendModelDao = friendModelDao, roleModelStore = roleModelStore,
         )
 }

@@ -359,6 +359,16 @@ class BackupRepositoryTest {
         override suspend fun deleteByFriend(friendId: String) { items.values.removeAll { it.ownerFriendId == friendId } }
     }
 
+    private class FakeFriendModelDao : com.aichat.app.data.local.FriendModelDao {
+        val items = LinkedHashMap<String, com.aichat.app.data.local.FriendModelEntity>()
+        override suspend fun findById(friendId: String) = items[friendId]
+        override fun observeByFriend(friendId: String): Flow<com.aichat.app.data.local.FriendModelEntity?> = flowOf(items[friendId])
+        override suspend fun listAll() = items.values.toList()
+        override suspend fun upsert(entity: com.aichat.app.data.local.FriendModelEntity) { items[entity.friendId] = entity }
+        override suspend fun upsertAll(items: List<com.aichat.app.data.local.FriendModelEntity>) { items.forEach { upsert(it) } }
+        override suspend fun delete(friendId: String) { items.remove(friendId) }
+    }
+
     private class FakeStudyDao : com.aichat.app.data.local.StudyDao {
         val topics = LinkedHashMap<String, com.aichat.app.data.local.StudyTopicEntity>()
         val attempts = LinkedHashMap<String, com.aichat.app.data.local.StudyAttemptEntity>()
@@ -429,6 +439,8 @@ class BackupRepositoryTest {
         todos: FakeTodoDao = FakeTodoDao(),
         reminders: FakeReminderDao = FakeReminderDao(),
         plans: FakePlanDao = FakePlanDao(),
+        friendModels: FakeFriendModelDao = FakeFriendModelDao(),
+        roleModelStore: com.aichat.app.data.rolemodel.RoleModelFileStore? = null,
         mediaStore: BackupMediaStore? = null,
         avatarChecker: com.aichat.app.data.avatar.AvatarFileChecker = com.aichat.app.data.avatar.AvatarFileChecker { false },
         attachmentChecker: com.aichat.app.data.attachment.AttachmentFileChecker = com.aichat.app.data.attachment.AttachmentFileChecker { false },
@@ -438,7 +450,7 @@ class BackupRepositoryTest {
         attachmentDao = attachments, attachmentChecker = attachmentChecker,
         capabilityDao = capabilities, cardDao = cards,
         moodEntryDao = moods, importantEventDao = events, studyDao = study, todoDao = todos, reminderDao = reminders,
-        planItemDao = plans,
+        planItemDao = plans, friendModelDao = friendModels, roleModelStore = roleModelStore,
     )
 
     private fun seed() {
@@ -842,7 +854,7 @@ class BackupRepositoryTest {
     fun `schema version 8 export is accepted and older backups remain compatible`() = runTest {
         seed()
         val json = repository.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 8"))
+        assertTrue(json.contains("\"schemaVersion\": 9"))
         val old = """{"schemaVersion":1,"exportedAt":1,"friends":[{"id":"f1","name":"旧友"}]}"""
         val target = newRepository()
         assertTrue(target.importJson(old) is BackupResult.Success)
@@ -939,7 +951,7 @@ class BackupRepositoryTest {
         val sourceFriends = FakeFriendDao().apply { items["f1"] = sealed }
         val source = newRepository(friends = sourceFriends)
         val json = source.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 8"))
+        assertTrue(json.contains("\"schemaVersion\": 9"))
         assertTrue(json.contains("独立插画师"))
 
         val targetFriends = FakeFriendDao()
@@ -993,7 +1005,7 @@ class BackupRepositoryTest {
             events = sourceEvents, plans = sourcePlans,
         )
         val json = source.exportJson()
-        assertTrue(json.contains("\"schemaVersion\": 8"))
+        assertTrue(json.contains("\"schemaVersion\": 9"))
         assertTrue(json.contains("日本七日自由行"))
 
         val targetEvents = FakeEventDao()
@@ -1032,5 +1044,109 @@ class BackupRepositoryTest {
         val legacyRepo = newRepository(events = legacyEvents)
         assertTrue(legacyRepo.importJson(legacy) is BackupResult.Success)
         assertEquals("pending", legacyEvents.items.getValue("old").followUp)
+    }
+
+    // ---- v0.9.0：3D 好友模型绑定备份 ----
+
+    /** 最小合法 VRM1 GLB：只含 JSON 块与空 BIN 块，长度与头部一致。 */
+    private fun minimalVrmGlb(json: String = """{"asset":{"version":"2.0"},"extensions":{"VRMC_vrm":{"specVersion":"1.0"}},"buffers":[{"byteLength":8}]}"""): ByteArray {
+        val jsonBytes = json.toByteArray(Charsets.UTF_8)
+        val padded = ByteArray((jsonBytes.size + 3) / 4 * 4) { i -> if (i < jsonBytes.size) jsonBytes[i] else ' '.code.toByte() }
+        val binLength = 8
+        val total = 12 + 8 + padded.size + 8 + binLength
+        val out = java.io.ByteArrayOutputStream()
+        fun ints(vararg values: Int) {
+            values.forEach { v ->
+                out.write(v and 0xFF); out.write((v shr 8) and 0xFF)
+                out.write((v shr 16) and 0xFF); out.write((v shr 24) and 0xFF)
+            }
+        }
+        ints(0x46546C67, 2, total)
+        ints(padded.size, 0x4E4F534A)
+        out.write(padded)
+        ints(binLength, 0x004E4942)
+        out.write(ByteArray(binLength))
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `v9 backup includes friend models and zip carries model files`() = runTest {
+        seed()
+        val modelBytes = minimalVrmGlb()
+        val models = FakeFriendModelDao().apply {
+            items["f1"] = com.aichat.app.data.local.FriendModelEntity("f1", "role_models/a.vrm", 7)
+        }
+        val sourceMedia = MemoryMediaStore().apply { files["role_models/a.vrm"] = modelBytes }
+        val source = newRepository(
+            friends = friends, threads = threads, messages = messages, providers = providers,
+            memories = memories, groups = groups, modelConfigs = modelConfigs,
+            friendModels = models, mediaStore = sourceMedia,
+        )
+        val json = source.exportJson()
+        assertTrue(json.contains("\"schemaVersion\": 9"))
+        assertTrue(json.contains("role_models/a.vrm"))
+
+        val zip = source.exportZip(includeMedia = true)
+        val targetModels = FakeFriendModelDao()
+        val targetMedia = MemoryMediaStore()
+        val targetStore = object : com.aichat.app.data.rolemodel.RoleModelFileStore {
+            override fun openUri(uri: android.net.Uri): java.io.InputStream? = null
+            override suspend fun saveFrom(open: () -> java.io.InputStream?) =
+                com.aichat.app.data.rolemodel.RoleModelFileStore.SaveResult.Failed("unused")
+            override fun exists(ref: String?) = targetMedia.files.containsKey(ref)
+            override fun openStream(ref: String?) = targetMedia.files[ref]?.inputStream()
+            override fun delete(ref: String?) { targetMedia.files.remove(ref) }
+        }
+        val target = newRepository(
+            friendModels = targetModels, mediaStore = targetMedia,
+            roleModelStore = targetStore,
+        )
+        val result = target.importZipBytes(zip)
+        assertTrue(result is BackupResult.Success)
+        assertEquals(1, (result as BackupResult.Success).stats.models)
+        assertEquals("role_models/a.vrm", targetModels.items.getValue("f1").modelRef)
+        assertEquals(modelBytes.toList(), targetMedia.files.getValue("role_models/a.vrm").toList())
+    }
+
+    @Test
+    fun `v9 backup skips model bindings whose files are missing and warns`() = runTest {
+        val json = """{"schemaVersion":9,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}],""" +
+            """"friendModels":[{"friendId":"f1","modelRef":"role_models/gone.vrm"},{"friendId":"missing","modelRef":"role_models/x.vrm"},""" +
+            """{"friendId":"f1","modelRef":"role_models/../evil.vrm"}]}"""
+
+        val targetModels = FakeFriendModelDao()
+        val result = newRepository(friendModels = targetModels).importJson(json)
+        assertTrue(result is BackupResult.Success)
+        assertTrue(targetModels.items.isEmpty())
+        val warnings = (result as BackupResult.Success).stats.warnings
+        assertTrue(warnings.any { it.contains("3D 形象绑定") })
+        assertTrue(warnings.any { it.contains("缺失文件") })
+
+        // 旧备份没有 friendModels 字段时照常导入（保持内置人物）。
+        val legacy = """{"schemaVersion":8,"exportedAt":1,"friends":[{"id":"f1","name":"小艾"}]}"""
+        assertTrue(newRepository().importJson(legacy) is BackupResult.Success)
+    }
+
+    @Test
+    fun `zip import rejects invalid bundled model file and keeps default`() = runTest {
+        seed()
+        val models = FakeFriendModelDao().apply {
+            items["f1"] = com.aichat.app.data.local.FriendModelEntity("f1", "role_models/bad.vrm", 7)
+        }
+        val sourceMedia = MemoryMediaStore().apply { files["role_models/bad.vrm"] = byteArrayOf(9, 9, 9) }
+        val source = newRepository(
+            friends = friends, threads = threads, messages = messages, providers = providers,
+            memories = memories, groups = groups, modelConfigs = modelConfigs,
+            friendModels = models, mediaStore = sourceMedia,
+        )
+        val zip = source.exportZip(includeMedia = true)
+        val targetMedia = MemoryMediaStore()
+        val targetModels = FakeFriendModelDao()
+        val target = newRepository(friendModels = targetModels, mediaStore = targetMedia)
+        val result = target.importZipBytes(zip)
+        assertTrue(result is BackupResult.Success)
+        assertFalse(targetMedia.files.containsKey("role_models/bad.vrm"))
+        assertTrue(targetModels.items.isEmpty())
+        assertTrue((result as BackupResult.Success).stats.warnings.any { it.contains("无效的 3D 人物文件") })
     }
 }

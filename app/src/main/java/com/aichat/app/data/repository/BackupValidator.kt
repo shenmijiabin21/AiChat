@@ -60,6 +60,7 @@ object BackupValidator {
             "待办" to file.todoItems.size,
             "提醒" to file.reminders.size,
             "规划方案" to file.plans.size,
+            "3D 模型绑定" to file.friendModels.size,
         ).forEach { (label, count) ->
             checkLimit(label, count, MAX_ROLE_RECORDS)?.let { return BackupValidation.Invalid(it) }
         }
@@ -129,6 +130,10 @@ object BackupValidator {
         if (orphanRoleRecords > 0) warnings += "跳过 $orphanRoleRecords 条指向不存在好友的角色记录"
         val orphanGroupMemberThreads = file.groupMembers.map { it.threadId }.toSet() - threadIds
         if (orphanGroupMemberThreads.isNotEmpty()) warnings += "跳过 ${orphanGroupMemberThreads.size} 个无效群成员引用"
+        val orphanModels = file.friendModels.count {
+            it.friendId !in friendIds || !com.aichat.app.data.rolemodel.RoleModelRefs.isRef(it.modelRef)
+        }
+        if (orphanModels > 0) warnings += "跳过 $orphanModels 个无效或指向不存在好友的 3D 形象绑定"
 
         // 摘要游标必须指向真实消息，否则导入时清空摘要。
         val cursorThreads = file.threads.count { thread ->
@@ -143,7 +148,8 @@ object BackupValidator {
     private fun checkLimit(label: String, count: Int, limit: Int): String? =
         if (count > limit) "备份中${label}数量（$count）超过上限 $limit" else null
 
-    /** 校验媒体文件相对路径：只接受 avatars/<文件名>、backgrounds/<文件名> 或 attachments/<文件名>，防止路径穿越。 */
+    /** 校验媒体文件相对路径：只接受 avatars/<文件名>、backgrounds/<文件名>、attachments/<文件名> 或 role_models/<文件名>.vrm，防止路径穿越。 */
     fun isSafeMediaPath(path: String): Boolean =
-        AvatarRefs.isImageRef(path) || BackgroundRefs.isImageRef(path) || AttachmentRefs.isAttachmentRef(path)
+        AvatarRefs.isImageRef(path) || BackgroundRefs.isImageRef(path) || AttachmentRefs.isAttachmentRef(path) ||
+            com.aichat.app.data.rolemodel.RoleModelRefs.isRef(path)
 }

@@ -22,7 +22,7 @@
 
 ## 2. 现有基础与改动边界
 
-当前源码为 [Android v0.8.0](app/build.gradle.kts)，最低 API 26、目标 API 36，采用 Kotlin、Compose、Room、Hilt。[数据库](app/src/main/java/com/aichat/app/data/local/AiChatDatabase.kt)版本 12，[完整备份](app/src/main/java/com/aichat/app/data/local/BackupModels.kt)版本 8，[好友配置包](app/src/main/java/com/aichat/app/data/repository/FriendConfigCodec.kt)版本 3。第二版第 5.6 节已记录 P6 实现，后续规划按源码核对，避免重复建设。
+当前源码为 [Android v0.9.0](app/build.gradle.kts)，最低 API 26、目标 API 36，采用 Kotlin、Compose、Room、Hilt。[数据库](app/src/main/java/com/aichat/app/data/local/AiChatDatabase.kt)版本 13，[完整备份](app/src/main/java/com/aichat/app/data/local/BackupModels.kt)版本 9，[好友配置包](app/src/main/java/com/aichat/app/data/repository/FriendConfigCodec.kt)版本 4。第二版第 5.6 节已记录 P6 实现，后续规划按源码核对，避免重复建设。
 
 | 现有位置 | 建议如何衔接 |
 |---|---|
@@ -98,7 +98,7 @@
 
 - [RoleStage](app/src/main/java/com/aichat/app/ui/chat/RoleStage.kt)使用原生 WebViewClient 按路径白名单提供本地资源，未增加 Gradle 依赖。WebView 需要支持 WebGL 2 和 ES 模块导入映射。应用退到后台暂停绘制，关闭角色释放 WebView。
 - [房间](app/src/main/assets/role/studio.js)由原创几何体组合，人物已升级为第 9 节的 VRM。滑动改变视线，轻点命中的角色挥手。右上角「加入伙伴」增加第二个内置角色，左上角显示渲染帧率。伙伴仅用于观察双人渲染开销，不读取其他好友数据。
-- [场景脚本](app/src/main/assets/role/scene.js)支持导入内嵌贴图的二进制 VRM，单文件上限 32 MiB。按模型已有骨骼和表情驱动，当前仅预览，关闭后不写入好友资料。「内置」可恢复原角色。
+- [场景脚本](app/src/main/assets/role/scene.js)支持加载内嵌贴图的二进制 VRM，单文件上限 32 MiB。按模型已有骨骼和表情驱动；第 10 节起导入模型会按好友保存，渲染层确认首帧后才提交绑定。「内置」可恢复原角色。
 - [本地依赖](app/src/main/assets/role/vendor)来自 npm 的 three 0.174.0（核心、WebGL 渲染器、GLTFLoader 和 BufferGeometryUtils）及 @pixiv/three-vrm 3.4.2，附各自 MIT 许可。本阶段未移植 filament-lab 服装物理或引入付费素材。
 
 小米 15（Android 17）上已验证半屏与全屏切换。WebView 按 Android 实测尺寸设置画布的 CSS 宽高，避免页面百分比高度为零时有帧率却无画面。
@@ -112,7 +112,7 @@
 
 ## 10. 后续开发路线
 
-1. 先分开模型资源与好友实例。当前导入仅预览，伙伴使用同一模型的另一实例。下一步支持按好友选模型、保存和恢复。
+1. ~~先分开模型资源与好友实例。~~ **已实现（v0.9.0，待真机验收）**：新增 `friend_models` 表（[RoleModelBindingEntity.kt](app/src/main/java/com/aichat/app/data/local/RoleModelBindingEntity.kt)）；模型文件经 [RoleModelValidator](app/src/main/java/com/aichat/app/data/rolemodel/RoleModelValidator.kt) 结构校验后复制到 `filesDir/role_models/`；[RoleModelRepository](app/src/main/java/com/aichat/app/data/repository/RoleModelRepository.kt) 维护绑定与引用计数；好友编辑页「3D 形象」和 3D 舞台「导入 VRM / 内置」均可保存，失败保留原绑定；删除好友、恢复内置或替换模型时仅清理无人引用的文件。备份升至 v9（含 ZIP 内 `role_models/` 文件与包内校验），单角色配置包 v4 只导出引用。伙伴仍是同一内置模型的演示实例，不读取其他好友资料。
 2. 将全身点击扩展到按角色和部位拾取，区分轻点、抚摸、抓取、镜头和衣柜编辑。动作先在本地响应，按权限决定是否交给 AI。
 3. 先完成一套基体和两件上衣的替换，再给一只袖口增加拉伸、回弹、破损和修复。当前衣摆的明暗变化只影响外观。纹理破口与真实接缝分离分别验收。
-4. 每步的资产要求、代码入口、异常处理和[验收用例](ROLE-3D-GUIDE.md#delivery)集中维护在开发指南中。本节为规划，未修改运行逻辑。
+4. 每步的资产要求、代码入口、异常处理和[验收用例](ROLE-3D-GUIDE.md#delivery)集中维护在开发指南中。第 1 项已更新实现记录；第 2～4 项仍为规划，未修改运行逻辑。
