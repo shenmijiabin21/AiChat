@@ -221,7 +221,7 @@ function barycentric(point, a, b, c) {
   return weights.map(weight => weight / sum);
 }
 
-/** 为上衣网格的命中三角形建立抓取句柄；非上衣或缺少衣柜材质时返回 null。 */
+/** 为布料网格（上衣/下装/鞋）的命中三角形建立抓取句柄；非布料或缺少材质时返回 null。 */
 function grabHandle(mesh, hit) {
   if (!mesh || !hit || hit.object !== mesh || !hit.face) return null;
   const uniforms = mesh.material?.userData?.grab;
@@ -333,7 +333,7 @@ function sameTarget(a, b) {
   return !!a && !!b && a.actor === b.actor && a.region === b.region;
 }
 
-// ---- 袖口抓取回弹：位移注入上衣材质顶点着色器，松手后按阻尼弹簧回落 ----
+// ---- 衣物抓取回弹：位移注入布料材质顶点着色器，任意部位都可拉伸，松手后按阻尼弹簧回落 ----
 
 const grabPlane = new T.Plane();
 const grabDelta = new T.Vector3();
@@ -342,9 +342,11 @@ const grabDirection = new T.Vector3();
 const grabInverse = new T.Matrix3();
 let grab = null;
 let cloth = null;
+let tearSeq = 0;
 
 function grabbable(hit) {
-  return hit?.region === 'sleeve' && typeof hit.actor?.grab === 'function';
+  // 不限部位：命中任意布料材质（上衣/下装/鞋）即可抓取，非布料由 actor.grab() 返回 null 回退为普通长按。
+  return !!hit?.hit && typeof hit.actor?.grab === 'function';
 }
 
 function beginGrab(state) {
@@ -373,6 +375,7 @@ function beginGrab(state) {
   grab = {
     pointerId: state.id,
     actor: hit.actor,
+    region: hit.region,
     side: hit.side,
     startedAt: state.startMs,
     origin,
@@ -381,7 +384,7 @@ function beginGrab(state) {
   clearTimeout(holdTimer);
   holdTimer = 0;
   hit.actor.react('hold', hit.side, Infinity);
-  showTouchDot(state.lastX, state.lastY, 'sleeve', true);
+  showTouchDot(state.lastX, state.lastY, hit.region, true);
   return true;
 }
 
@@ -397,7 +400,7 @@ function updateGrab(e) {
   const limited = clampStretch(grabDelta);
   cloth.offset.set(limited.x, limited.y, limited.z);
   cloth.velocity.set(0, 0, 0);
-  showTouchDot(e.clientX, e.clientY, 'sleeve', true);
+  showTouchDot(e.clientX, e.clientY, grab.region, true);
 }
 
 function releaseGrab(cancelled) {
@@ -410,8 +413,8 @@ function releaseGrab(cancelled) {
     cloth.velocity.set(0, 0, 0);
   }
   if (!cancelled) {
-    // 沿用长按事件，region=sleeve；取消不补发互动事件。
-    emitInteraction(ended.actor, 'hold', 'sleeve', ended.side, performance.now() - ended.startedAt, .4);
+    // 沿用长按事件，region 为实际抓取部位（body/leg/sleeve）；取消不补发互动事件。
+    emitInteraction(ended.actor, 'hold', ended.region, ended.side, performance.now() - ended.startedAt, .4);
   }
   hideTouchDotSoon();
 }
@@ -428,7 +431,7 @@ function dropCloth() {
 
 function updateCloth(dt) {
   if (!cloth) return;
-  // 每帧按当前骨骼姿势重建锚点：角色呼吸、转头、挥手时袖子跟着走，不会被误判成额外拉伸。
+  // 每帧按当前骨骼姿势重建锚点：角色呼吸、转头、挥手时衣物跟着走，不会被误判成额外拉伸。
   cloth.actor.root.updateMatrixWorld(true);
   cloth.uniforms.anchor.value.copy(cloth.anchorLocal());
   if (grab && !cloth.springing) {
@@ -444,7 +447,7 @@ function updateCloth(dt) {
   }
 }
 
-/** 把上衣网格当前破口同步到材质 uniform 数组（最多 TEAR.MAX 处）。 */
+/** 把衣物网格当前破口同步到材质 uniform 数组（每件最多 TEAR.MAX 处）。 */
 function syncTearUniforms(mesh) {
   const uniforms = mesh?.material?.userData?.tear;
   if (!uniforms) return;
@@ -473,6 +476,7 @@ function formTear() {
   if (direction.lengthSq() < 1e-8) return;
   const tears = cloth.mesh.userData.tears || (cloth.mesh.userData.tears = []);
   tears.push({
+    seq: ++tearSeq,
     center: cloth.handle.bindAnchor.clone(),
     direction,
     length: TEAR.LENGTH,
@@ -484,7 +488,7 @@ function formTear() {
   const state = activePointers.get(grab.pointerId);
   if (state) state.mode = 'cancelled';
   releaseGrab(false);
-  hint('袖口破了一道口子', 1800);
+  hint('衣服破了一道口子', 1800);
 }
 
 // ---- 每根手指独立的手势状态；同一时刻只允许一个抓取/抚摸点 ----
@@ -631,7 +635,7 @@ function beginStroke(state, e) {
 }
 
 function beginHold(state) {
-  // 袖口命中且可抓取时进入局部拉伸；其余部位保持原来的长按回应。
+  // 命中布料且可抓取时进入局部拉伸；头发、脸、皮肤等保持原来的长按回应。
   if (beginGrab(state)) return;
   state.mode = 'hold';
   clearTimeout(holdTimer);
@@ -831,13 +835,14 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
     if (!vrm?.humanoid) throw Error('format');
     // 内置人物的上衣、下装和鞋可按材质单独换装；伙伴与导入模型保留原装。
     let wardrobe = false;
-    let topMesh = null;
+    const clothMeshes = [];
     if (builtin) {
       stylePortrait(vrm.scene,companion);
       if (!companion) {
         wardrobe = applyBuiltinOutfit(vrm.scene, currentOutfit) > 0;
+        // 不再限制撕破位置：上衣、下装、鞋的全部布料表面都可抓取。
         vrm.scene.traverse(node => {
-          if (!topMesh && node.isMesh && node.material?.name?.startsWith('Tops_')) topMesh = node;
+          if (node.isMesh && node.material?.userData?.grab) clothMeshes.push(node);
         });
       }
     }
@@ -888,24 +893,35 @@ async function readActor(builtin = false, companion = false, url = builtin ? './
         return wardrobe ? applyBuiltinOutfit(root, key) > 0 : false;
       },
       grab(hit) {
-        return topMesh ? grabHandle(topMesh, hit) : null;
+        const mesh = hit?.object;
+        return mesh?.material?.userData?.grab ? grabHandle(mesh, hit) : null;
       },
       tearCount() {
-        return topMesh?.userData.tears?.length || 0;
+        return clothMeshes.reduce((sum, mesh) => sum + (mesh.userData.tears?.length || 0), 0);
       },
       undoLastTear() {
-        const tears = topMesh?.userData.tears;
-        if (!tears?.length) return false;
-        tears.pop();
-        syncTearUniforms(topMesh);
+        // 跨衣物撤销最近形成的一处破口（按形成顺序序号）。
+        let latest = null;
+        for (const mesh of clothMeshes) {
+          for (const [index, tear] of (mesh.userData.tears || []).entries()) {
+            if (!latest || tear.seq > latest.tear.seq) latest = {mesh, index, tear};
+          }
+        }
+        if (!latest) return false;
+        latest.mesh.userData.tears.splice(latest.index, 1);
+        syncTearUniforms(latest.mesh);
         return true;
       },
       repairTears() {
-        const tears = topMesh?.userData.tears;
-        if (!tears?.length) return false;
-        tears.length = 0;
-        syncTearUniforms(topMesh);
-        return true;
+        let repaired = false;
+        for (const mesh of clothMeshes) {
+          if (mesh.userData.tears?.length) {
+            mesh.userData.tears.length = 0;
+            repaired = true;
+          }
+          syncTearUniforms(mesh);
+        }
+        return repaired;
       },
       react(kind, side = 'default', duration = 1.4) {
         const start = clock();
@@ -1115,7 +1131,7 @@ window.showOutfit = key => {
   return 'ok';
 };
 
-// 局部破损的撤销与修复：只改当前主角上衣的会话内破口，不写入好友数据。
+// 局部破损的撤销与修复：覆盖当前主角所有内置衣物的会话内破口，不写入好友数据。
 window.undoTear = () => {
   if (!lead?.undoLastTear?.()) {
     hint('没有可撤销的破口', 1400);
@@ -1126,10 +1142,10 @@ window.undoTear = () => {
 };
 window.repairCloth = () => {
   if (!lead?.repairTears?.()) {
-    hint('上衣没有破口', 1400);
+    hint('衣物没有破口', 1400);
     return 'none';
   }
-  hint('已修复上衣', 1400);
+  hint('已修复全部衣物', 1400);
   return 'ok';
 };
 

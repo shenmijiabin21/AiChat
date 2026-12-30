@@ -507,7 +507,7 @@ private fun WardrobePanel(
                 onClick = onRepairCloth,
                 modifier = Modifier.height(30.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp),
-            ) { Text("修复上衣", color = ink, fontSize = 12.sp) }
+            ) { Text("修复衣物", color = ink, fontSize = 12.sp) }
             Text(
                 "破口仅在本次试穿保留",
                 color = ink.copy(alpha = .6f),

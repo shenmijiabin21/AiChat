@@ -47,55 +47,65 @@ export function stylePortrait(root, companion) {
         m.bumpMap = fabric;
         m.bumpScale = .028;
       }
-      if (m.name.startsWith('Tops')) {
-        m.color.set(companion ? 0x80bcc3 : 0xe8cfcb);
-        // 衣柜变体通过 uniform 改下摆滚边颜色与强度，不重新编译着色器。
-        const trim = {value: new T.Color(companion ? 0x51767b : 0x938280)};
-        const strength = {value: .37};
-        m.userData.knit = {trim, strength};
-        // 袖口抓取：位移在蒙皮之后按锚点半径衰减，零位移时画面与未抓取一致。
-        const grab = {
-          anchor: {value: new T.Vector3()},
-          offset: {value: new T.Vector3()},
-          radius: {value: CLOTH.RADIUS},
-        };
-        m.userData.grab = grab;
-        // 局部破损：每件上衣最多 TEAR.MAX 处破口，数据在绑定姿态坐标里，随骨骼运动贴合衣料。
-        const tear = {
-          count: {value: 0},
-          center: {value: Array.from({length: TEAR.MAX}, () => new T.Vector3())},
-          direction: {value: Array.from({length: TEAR.MAX}, () => new T.Vector3(1, 0, 0))},
-          size: {value: Array.from({length: TEAR.MAX}, () => new T.Vector2())},
-          seed: {value: Array.from({length: TEAR.MAX}, () => 0)},
-        };
-        m.userData.tear = tear;
-        // The coordinates here are bind-pose metres of the bundled shirt.
-        // The trim therefore stays attached as the shoulders and sleeves move.
-        m.customProgramCacheKey = () => 'knit-v4';
-        m.onBeforeCompile = shader => {
+      const tops = m.name.startsWith('Tops');
+      if (tops) m.color.set(companion ? 0x80bcc3 : 0xe8cfcb);
+      // 上衣、下装、鞋的全部布料表面都可抓取拉伸：位移在蒙皮之后按锚点半径衰减，
+      // 零位移时与未抓取完全一致；不再限制部位（躯干、腿部、袖口均可）。
+      const grab = {
+        anchor: {value: new T.Vector3()},
+        offset: {value: new T.Vector3()},
+        radius: {value: CLOTH.RADIUS},
+      };
+      // 局部破损：每件衣物最多 TEAR.MAX 处破口，数据在绑定姿态坐标里，随骨骼运动贴合衣料。
+      const tear = {
+        count: {value: 0},
+        center: {value: Array.from({length: TEAR.MAX}, () => new T.Vector3())},
+        direction: {value: Array.from({length: TEAR.MAX}, () => new T.Vector3(1, 0, 0))},
+        size: {value: Array.from({length: TEAR.MAX}, () => new T.Vector2())},
+        seed: {value: Array.from({length: TEAR.MAX}, () => 0)},
+      };
+      m.userData.grab = grab;
+      m.userData.tear = tear;
+      // 上衣独有：下摆滚边与褶皱着色，由衣柜 uniform 改颜色和强度。
+      const trim = tops ? {value: new T.Color(companion ? 0x51767b : 0x938280)} : null;
+      const strength = tops ? {value: .37} : null;
+      if (tops) m.userData.knit = {trim, strength};
+      m.customProgramCacheKey = () => tops ? 'knit-v5' : 'cloth-grab-v1';
+      m.onBeforeCompile = shader => {
+        shader.uniforms.uGrabAnchor = grab.anchor;
+        shader.uniforms.uGrabOffset = grab.offset;
+        shader.uniforms.uGrabRadius = grab.radius;
+        shader.uniforms.uTearCount = tear.count;
+        shader.uniforms.uTearCenter = tear.center;
+        shader.uniforms.uTearDir = tear.direction;
+        shader.uniforms.uTearSize = tear.size;
+        shader.uniforms.uTearSeed = tear.seed;
+        if (tops) {
           shader.uniforms.uTrim = trim;
           shader.uniforms.uTrimStrength = strength;
-          shader.uniforms.uGrabAnchor = grab.anchor;
-          shader.uniforms.uGrabOffset = grab.offset;
-          shader.uniforms.uGrabRadius = grab.radius;
-          shader.uniforms.uTearCount = tear.count;
-          shader.uniforms.uTearCenter = tear.center;
-          shader.uniforms.uTearDir = tear.direction;
-          shader.uniforms.uTearSize = tear.size;
-          shader.uniforms.uTearSeed = tear.seed;
-          shader.vertexShader =
-            'uniform vec3 uGrabAnchor;\nuniform vec3 uGrabOffset;\nuniform float uGrabRadius;\nvarying vec3 shirt;\n' +
-            shader.vertexShader.replace(
-              '#include <begin_vertex>', '#include <begin_vertex>\nshirt = position;'
-            ).replace(
-              '#include <skinning_vertex>', `#include <skinning_vertex>
-              float grabDistance = distance(transformed, uGrabAnchor);
-              float grabWeight = smoothstep(uGrabRadius, 0.0, grabDistance);
-              transformed += uGrabOffset * (grabWeight * grabWeight);
-            `);
-          shader.fragmentShader = `uniform vec3 uTrim;
-uniform float uTrimStrength;
-uniform int uTearCount;
+        }
+        shader.vertexShader =
+          'uniform vec3 uGrabAnchor;\nuniform vec3 uGrabOffset;\nuniform float uGrabRadius;\nvarying vec3 shirt;\n' +
+          shader.vertexShader.replace(
+            '#include <begin_vertex>', '#include <begin_vertex>\nshirt = position;'
+          ).replace(
+            '#include <skinning_vertex>', `#include <skinning_vertex>
+            float grabDistance = distance(transformed, uGrabAnchor);
+            float grabWeight = smoothstep(uGrabRadius, 0.0, grabDistance);
+            transformed += uGrabOffset * (grabWeight * grabWeight);
+          `);
+        // 上衣：下摆滚边与褶皱使用绑定姿态坐标（shirt）；其余布料只用破口逻辑。
+        const trimCode = tops ? `
+            float hem = min(shirt.y-.83, .32-abs(shirt.x));
+            float stripe = 1.-smoothstep(.002,.004,abs(hem-.019));
+            stripe += 1.-smoothstep(.001,.003,abs(hem-.029));
+            diffuseColor.rgb = mix(diffuseColor.rgb, uTrim, clamp(stripe,0.,1.)*uTrimStrength);
+            float folds = sin(shirt.x*103.+5.*shirt.y+2.*sin(19.*shirt.y));
+            diffuseColor.rgb *= 1.+.052*folds*(1.-smoothstep(.83,1.14,shirt.y));
+            diffuseColor.rgb *= .86+.14*smoothstep(0.,.10,hem);
+        ` : '';
+        shader.fragmentShader =
+          (tops ? 'uniform vec3 uTrim;\nuniform float uTrimStrength;\n' : '') + `uniform int uTearCount;
 uniform vec3 uTearCenter[${TEAR.MAX}];
 uniform vec3 uTearDir[${TEAR.MAX}];
 uniform vec2 uTearSize[${TEAR.MAX}];
@@ -106,14 +116,7 @@ float tearNoise(vec3 p, float seed) {
   return fract(sin(dot(q, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 }
 ` + shader.fragmentShader.replace(
-            '#include <color_fragment>', `#include <color_fragment>
-            float hem = min(shirt.y-.83, .32-abs(shirt.x));
-            float stripe = 1.-smoothstep(.002,.004,abs(hem-.019));
-            stripe += 1.-smoothstep(.001,.003,abs(hem-.029));
-            diffuseColor.rgb = mix(diffuseColor.rgb, uTrim, clamp(stripe,0.,1.)*uTrimStrength);
-            float folds = sin(shirt.x*103.+5.*shirt.y+2.*sin(19.*shirt.y));
-            diffuseColor.rgb *= 1.+.052*folds*(1.-smoothstep(.83,1.14,shirt.y));
-            diffuseColor.rgb *= .86+.14*smoothstep(0.,.10,hem);
+            '#include <color_fragment>', `#include <color_fragment>${trimCode}
             for (int i = 0; i < ${TEAR.MAX}; i++) {
               if (i >= uTearCount) break;
               vec3 rel = shirt - uTearCenter[i];
@@ -131,8 +134,7 @@ float tearNoise(vec3 p, float seed) {
               }
             }
           `);
-        };
-      }
+      };
     }
     if (hair && companion) m.color.set(0x514774);
     if (skin) {

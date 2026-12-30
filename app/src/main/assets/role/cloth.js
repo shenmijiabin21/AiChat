@@ -1,4 +1,4 @@
-// 袖口抓取拉伸与回弹的纯逻辑：不依赖 DOM / three，可在 Node 中直接测试。
+// 衣物抓取拉伸与回弹的纯逻辑：不依赖 DOM / three，可在 Node 中直接测试。
 // 长度单位为内置模型网格的局部单位（约等于 VRM 的米），时间单位为秒。
 export const CLOTH = Object.freeze({
   RADIUS: .15,          // 抓取影响半径：锚点处位移最大，向外平滑衰减到 0
@@ -41,10 +41,10 @@ export function stepSpring(offset, velocity, dt, spring = CLOTH.SPRING, damping 
   return displacement <= CLOTH.REST_EPSILON && speed <= CLOTH.REST_EPSILON * 8;
 }
 
-// 局部破损（视觉破口）：持续拉伸达到阈值后在上衣材质上写入一处椭圆破口。
+// 局部破损（视觉破口）：持续拉伸达到阈值后在该件衣物材质上写入一处椭圆破口。
 // 破口数据保存在衣物绑定姿态坐标（与着色器 varying `shirt` 一致），随骨骼运动贴合衣料。
 export const TEAR = Object.freeze({
-  MAX: 4,           // 每件上衣同时保留的破口数量（与着色器 uniform 数组长度一致）
+  MAX: 4,           // 每件衣物同时保留的破口数量（与着色器 uniform 数组长度一致）
   THRESHOLD: .85,   // 位移达到最大拉伸的比例阈值
   DWELL: .45,       // 持续超过阈值多久后形成破口（秒）
   LENGTH: .14,      // 破口沿拉力方向的总长度（模型局部单位）
